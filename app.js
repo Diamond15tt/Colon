@@ -1,18 +1,36 @@
 /* ==========================================================================
    COLÓN · Finanzas personales para Costa Rica
-   Estado, cálculos, tipo de cambio, interfaz reactiva y exportación.
-   JavaScript ES6+ vanilla, sin dependencias.
+   Estado, cálculos, tipo de cambio, interfaz reactiva, exportación y Supabase.
+   Esquema V2 completo: profiles, categories, expenses, savings_deposits,
+   subscription_catalog, subscriptions, notificaciones y delete_my_account().
    ========================================================================== */
 (() => {
   'use strict';
 
   /* ------------------------------------------------------------------------
-     Constantes
+     Constantes y Supabase
      ------------------------------------------------------------------------ */
   const STORAGE_KEY = 'colon_app_state_v2';
   const FALLBACK_RATE = 443.07;
   const RATE_TTL_MS = 12 * 60 * 60 * 1000;
   const RATE_SOURCES = ['open.er-api', 'frankfurter', 'fallback', 'manual'];
+
+  const SUPABASE_URL = 'https://cuwwwnhnxkefrzytcdvr.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_eeWKMkNY1r24t-77DiLKjw_j3TPPak6';
+  const sb = (window.supabase && typeof window.supabase.createClient === 'function')
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+    : null;
+
+  let currentUser = null;
+  let authMode = 'login';
+  let subscriptionCatalog = [];
+  let userSubscriptions = [];
+  let editingSubId = null;
+  let editingSubSlug = null;
+  let subDeleteArmed = false;
+  let deleteAccountArmed = false;
+
+  const isUUID = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
 
   const CR_BANKS = [
     { id: 'bncr', name: 'Banco Nacional de Costa Rica (BNCR)', short: 'BNCR', type: 'Estatal' },
@@ -73,7 +91,6 @@
     return `${d} ${MONTHS_SHORT[m - 1]}`;
   }
 
-  /* Interpreta "1.234,56", "1,234.56", "1234", "₡ 25 000", etc. */
   function parseAmount(input) {
     if (input == null) return NaN;
     let s = String(input).replace(/[\s₡$\u00A0]/g, '');
@@ -121,7 +138,9 @@
         salaryCRC: 1100000,
         payFrequency: 'monthly',
         primaryBankId: 'bncr',
-        selectedMonth: currentMonthStr()
+        selectedMonth: currentMonthStr(),
+        notifySubscriptions: true,
+        notifyBudget: true
       },
       exchangeRate: {
         usdToCrc: FALLBACK_RATE,
@@ -151,7 +170,6 @@
     return chars || '🏷';
   };
 
-  /* Fusiona de forma segura cualquier objeto con los valores por defecto. */
   function sanitizeState(raw) {
     const s = defaultState();
     if (!raw || typeof raw !== 'object') return s;
@@ -164,7 +182,9 @@
     s.profile.salaryCRC = Math.max(0, num(p.salaryCRC, s.profile.salaryCRC));
     s.profile.payFrequency = p.payFrequency === 'biweekly' ? 'biweekly' : 'monthly';
     s.profile.primaryBankId = bankById(p.primaryBankId) ? p.primaryBankId : s.profile.primaryBankId;
-    s.profile.selectedMonth = currentMonthStr(); // siempre se abre en el mes actual
+    s.profile.selectedMonth = currentMonthStr();
+    s.profile.notifySubscriptions = p.notifySubscriptions !== false;
+    s.profile.notifyBudget = p.notifyBudget !== false;
 
     const e = raw.exchangeRate && typeof raw.exchangeRate === 'object' ? raw.exchangeRate : {};
     s.exchangeRate.usdToCrc = num(e.usdToCrc) > 100 ? num(e.usdToCrc) : FALLBACK_RATE;
@@ -227,7 +247,7 @@
       if (!raw) return defaultState();
       return sanitizeState(JSON.parse(raw));
     } catch (err) {
-      try { if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt`, raw); } catch (e2) { /* sin espacio o sin acceso */ }
+      try { if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt`, raw); } catch (e2) { /* noop */ }
       corruptNotice = !!raw;
       return defaultState();
     }
@@ -378,13 +398,13 @@
         const d = await fetchJSON('https://open.er-api.com/v6/latest/USD');
         const r = num(d && d.rates && d.rates.CRC);
         if (r > 100) { applyRate(r, 'open.er-api'); ok = true; }
-      } catch (e) { /* se intenta la siguiente fuente */ }
+      } catch (e) { /* siguiente fuente */ }
       if (!ok) {
         try {
           const d = await fetchJSON('https://api.frankfurter.app/latest?from=USD&to=CRC');
           const r = num(d && d.rates && d.rates.CRC);
           if (r > 100) { applyRate(r, 'frankfurter'); ok = true; }
-        } catch (e) { /* queda la tasa guardada */ }
+        } catch (e) { /* queda tasa guardada */ }
       }
     } finally {
       rateFetching = false;
@@ -542,7 +562,6 @@
     else note = `Faltan ${formatCRC(goal - saved)}`;
     setText('savings-note', note);
 
-    // Rellena el formulario de meta solo si el usuario no lo está editando
     const form = $('form-goal');
     if (form && !form.contains(document.activeElement)) {
       $('goal-type').value = state.savings.goalType;
@@ -610,7 +629,6 @@
     updateConverterFromUsd();
   }
 
-  /* Conversor bidireccional */
   function updateConverterFromUsd() {
     const usdEl = $('conv-usd'); const crcEl = $('conv-crc');
     if (!usdEl || !crcEl) return;
@@ -634,20 +652,356 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+     Suscripciones y catálogo (Supabase)
+     ------------------------------------------------------------------------ */
+  function monthlySubCRC(s) {
+    const base = s.currency === 'USD' ? num(s.amount) * effectiveRate() : num(s.amount);
+    if (s.billing_cycle === 'yearly') return base / 12;
+    if (s.billing_cycle === 'quarterly') return base / 3;
+    if (s.billing_cycle === 'weekly') return base * (52 / 12);
+    return base;
+  }
+
+  function renderSubscriptions() {
+    const active = userSubscriptions.filter((s) => s.status === 'active');
+    const totalCRC = active.reduce((acc, s) => acc + monthlySubCRC(s), 0);
+    setText('subs-total-crc', formatCRC(totalCRC));
+    setText('subs-total-usd', `≈ ${formatUSD(crcToUsd(totalCRC))} USD`);
+    setText('subs-count', String(active.length));
+    const next = [...active].sort((a, b) => (a.next_charge_on < b.next_charge_on ? -1 : 1))[0];
+    setText('subs-next-label', next ? `Próximo: ${next.name} (${shortDate(next.next_charge_on)})` : 'Sin cobros próximos');
+
+    const ul = $('subs-list');
+    if (ul) {
+      if (!userSubscriptions.length) {
+        ul.innerHTML = '<li class="empty">Aún no tienes suscripciones. Elige una del catálogo abajo.</li>';
+      } else {
+        ul.innerHTML = userSubscriptions.map((s) => {
+          const amt = s.currency === 'USD' ? formatUSD(s.amount) : formatCRC(s.amount);
+          const cycle = s.billing_cycle === 'yearly' ? 'Anual' : s.billing_cycle === 'quarterly' ? 'Trimestral' : s.billing_cycle === 'weekly' ? 'Semanal' : 'Mensual';
+          const sub = `${cycle} · Próximo: ${shortDate(s.next_charge_on)}`;
+          return `<li class="row" role="button" tabindex="0" data-action="edit-sub" data-id="${esc(s.id)}">
+            <div class="row-icon" aria-hidden="true">${esc(s.icon || '📦')}</div>
+            <div class="row-main"><div class="row-title">${esc(s.name)}</div><div class="row-sub">${esc(sub)}</div></div>
+            <div class="row-end"><div class="row-amount">${esc(amt)}</div></div>
+          </li>`;
+        }).join('');
+      }
+    }
+
+    const grid = $('subs-catalog-grid');
+    if (grid) {
+      if (!subscriptionCatalog.length) {
+        grid.innerHTML = '<p class="empty">Inicia sesión para cargar el catálogo de 33 servicios.</p>';
+      } else {
+        grid.innerHTML = subscriptionCatalog.map((item) => `
+          <button type="button" class="cat-chip" data-action="pick-catalog" data-slug="${esc(item.slug)}">
+            <span class="cat-chip-icon" aria-hidden="true">${esc(item.icon)}</span><span>${esc(item.name)}</span>
+          </button>`).join('');
+      }
+    }
+  }
+
+  function openSubModal(sub = null, fromCatalog = null) {
+    editingSubId = sub ? sub.id : null;
+    editingSubSlug = sub ? sub.catalog_slug : (fromCatalog ? fromCatalog.slug : null);
+    subDeleteArmed = false;
+    setText('sub-title', sub ? 'Editar suscripción' : 'Nueva suscripción');
+    $('sub-icon').value = sub ? sub.icon : (fromCatalog ? fromCatalog.icon : '📦');
+    $('sub-name').value = sub ? sub.name : (fromCatalog ? fromCatalog.name : '');
+    $('sub-amount').value = sub ? String(sub.amount) : '';
+    $('sub-currency').value = sub ? sub.currency : (fromCatalog ? fromCatalog.default_currency : 'USD');
+    $('sub-cycle').value = sub ? sub.billing_cycle : 'monthly';
+    $('sub-next-date').value = sub ? sub.next_charge_on : todayStr();
+    $('sub-bank').value = sub ? sub.bank_id : state.profile.primaryBankId;
+    $('sub-remind').value = sub ? String(sub.remind_days_before) : '1';
+    const del = $('btn-delete-sub');
+    if (del) { del.hidden = !sub; del.textContent = 'Eliminar suscripción'; }
+    showError('sub-error', '');
+    openModal('modal-sub');
+  }
+
+  async function saveSub(ev) {
+    ev.preventDefault();
+    if (!sb || !currentUser) return showError('sub-error', 'Inicia sesión para guardar suscripciones.');
+    const name = cleanText($('sub-name').value, 40);
+    const amount = parseAmount($('sub-amount').value);
+    const nextDate = $('sub-next-date').value;
+    if (!name) return showError('sub-error', 'Escribe un nombre.');
+    if (!Number.isFinite(amount) || amount <= 0) return showError('sub-error', 'Ingresa un monto mayor a cero.');
+    if (!isValidDate(nextDate)) return showError('sub-error', 'Elige una fecha válida.');
+
+    const payload = {
+      catalog_slug: editingSubSlug || null,
+      name,
+      icon: cleanIcon($('sub-icon').value),
+      amount,
+      currency: $('sub-currency').value === 'USD' ? 'USD' : 'CRC',
+      billing_cycle: $('sub-cycle').value,
+      next_charge_on: nextDate,
+      bank_id: bankById($('sub-bank').value) ? $('sub-bank').value : state.profile.primaryBankId,
+      remind_days_before: clamp(parseInt($('sub-remind').value, 10) || 1, 0, 30),
+      status: 'active'
+    };
+
+    if (editingSubId) {
+      const { error } = await sb.from('subscriptions').update(payload).eq('id', editingSubId);
+      if (error) return showError('sub-error', error.message);
+      const idx = userSubscriptions.findIndex((x) => x.id === editingSubId);
+      if (idx >= 0) userSubscriptions[idx] = { ...userSubscriptions[idx], ...payload };
+    } else {
+      const { data, error } = await sb.from('subscriptions').insert(payload).select('*').single();
+      if (error) return showError('sub-error', error.message);
+      userSubscriptions.push(data);
+    }
+    closeModal();
+    renderSubscriptions();
+    toast('Suscripción guardada.', { type: 'success' });
+  }
+
+  async function deleteSub() {
+    const btn = $('btn-delete-sub');
+    if (!editingSubId) return;
+    if (!subDeleteArmed) {
+      subDeleteArmed = true;
+      if (btn) btn.textContent = 'Toca de nuevo para confirmar';
+      return;
+    }
+    await sb.from('subscriptions').delete().eq('id', editingSubId);
+    userSubscriptions = userSubscriptions.filter((x) => x.id !== editingSubId);
+    closeModal();
+    renderSubscriptions();
+    toast('Suscripción eliminada.', { type: 'success' });
+  }
+
   function renderAll() {
     renderHeader();
     renderDashboard();
     renderSavings();
     renderCurrency();
+    renderSubscriptions();
+  }
+
+  /* ------------------------------------------------------------------------
+     Autenticación y sincronización con Supabase (Esquema V2 completo)
+     ------------------------------------------------------------------------ */
+  function showAuthScreen(show) {
+    const scr = $('auth-screen');
+    const appEl = document.querySelector('.app');
+    const dockEl = $('dock');
+    if (scr) scr.hidden = !show;
+    if (appEl) appEl.hidden = show;
+    if (dockEl) dockEl.hidden = show;
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode === 'register' ? 'register' : 'login';
+    document.querySelectorAll('#auth-tabs .seg-btn').forEach((b) => {
+      const active = b.dataset.authMode === authMode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    const nameField = $('auth-name-field');
+    const submitBtn = $('auth-submit');
+    const subtitle = $('auth-subtitle');
+    if (nameField) nameField.hidden = authMode !== 'register';
+    if (submitBtn) submitBtn.textContent = authMode === 'register' ? 'Crear cuenta' : 'Entrar';
+    if (subtitle) {
+      subtitle.textContent = authMode === 'register'
+        ? 'Crea tu cuenta para guardar tu presupuesto, ahorros y gastos.'
+        : 'Inicia sesión para sincronizar tus finanzas en la nube.';
+    }
+    showError('auth-error', '');
+  }
+
+  function updateAccountUI() {
+    const emailEl = $('settings-account-email');
+    const btnLogout = $('btn-logout');
+    const btnOpenAuth = $('btn-open-auth');
+    const btnDelAcc = $('btn-delete-account');
+    if (currentUser) {
+      if (emailEl) emailEl.textContent = `Sesión iniciada: ${currentUser.email}`;
+      if (btnLogout) btnLogout.hidden = false;
+      if (btnOpenAuth) btnOpenAuth.hidden = true;
+      if (btnDelAcc) { btnDelAcc.hidden = false; btnDelAcc.textContent = 'Eliminar mi cuenta en la nube'; }
+    } else {
+      if (emailEl) emailEl.textContent = 'Modo local (solo guardado en este dispositivo).';
+      if (btnLogout) btnLogout.hidden = true;
+      if (btnOpenAuth) btnOpenAuth.hidden = false;
+      if (btnDelAcc) btnDelAcc.hidden = true;
+    }
+    deleteAccountArmed = false;
+  }
+
+  async function handleAuthSubmit(ev) {
+    ev.preventDefault();
+    if (!sb) return showError('auth-error', 'No se pudo cargar Supabase. Revisa tu conexión.');
+    const email = ($('auth-email').value || '').trim();
+    const password = $('auth-password').value || '';
+    const name = cleanText(($('auth-name').value || ''), 30);
+
+    if (!email || !password) return showError('auth-error', 'Completa correo y contraseña.');
+    if (password.length < 6) return showError('auth-error', 'La contraseña debe tener al menos 6 caracteres.');
+
+    const btn = $('auth-submit');
+    if (btn) { btn.disabled = true; btn.textContent = 'Conectando…'; }
+    showError('auth-error', '');
+
+    try {
+      if (authMode === 'register') {
+        const { data, error } = await sb.auth.signUp({
+          email,
+          password,
+          options: { data: { display_name: name } }
+        });
+        if (error) throw error;
+        if (data.user && !data.session) {
+          toast('Cuenta creada. Revisa tu correo para confirmarla.', { type: 'success', duration: 6000 });
+          setAuthMode('login');
+          return;
+        }
+        currentUser = data.user;
+        if (name) { state.profile.userName = name; saveState(); }
+        toast('¡Cuenta creada y conectada!', { type: 'success' });
+      } else {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        currentUser = data.user;
+        toast('Sesión iniciada.', { type: 'success' });
+      }
+      try { localStorage.removeItem('colon_guest_mode'); } catch (e) { /* noop */ }
+      updateAccountUI();
+      showAuthScreen(false);
+      await syncFromSupabase();
+    } catch (err) {
+      showError('auth-error', err.message || 'No se pudo autenticar. Verifica tus datos.');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = authMode === 'register' ? 'Crear cuenta' : 'Entrar'; }
+    }
+  }
+
+  async function handleLogout() {
+    if (sb) await sb.auth.signOut().catch(() => {});
+    currentUser = null;
+    userSubscriptions = [];
+    updateAccountUI();
+    closeModal();
+    showAuthScreen(true);
+    toast('Sesión cerrada.', { type: 'success' });
+  }
+
+  async function handleDeleteAccount() {
+    const btn = $('btn-delete-account');
+    if (!sb || !currentUser) return;
+    if (!deleteAccountArmed) {
+      deleteAccountArmed = true;
+      if (btn) btn.textContent = 'Toca de nuevo para BORRAR tu cuenta';
+      return;
+    }
+    const { error } = await sb.rpc('delete_my_account');
+    if (error) {
+      toast('No se pudo eliminar la cuenta: ' + error.message, { type: 'danger' });
+      deleteAccountArmed = false;
+      if (btn) btn.textContent = 'Eliminar mi cuenta en la nube';
+      return;
+    }
+    await sb.auth.signOut().catch(() => {});
+    currentUser = null;
+    userSubscriptions = [];
+    updateAccountUI();
+    closeModal();
+    showAuthScreen(true);
+    toast('Cuenta eliminada de la nube.', { type: 'success' });
+  }
+
+  async function syncProfileToSupabase(patch) {
+    if (!sb || !currentUser) return;
+    try {
+      await sb.from('profiles').update(patch).eq('id', currentUser.id);
+    } catch (e) { /* offline fallback */ }
+  }
+
+  async function syncFromSupabase() {
+    if (!sb || !currentUser) return;
+    const uidUser = currentUser.id;
+    try {
+      const [profRes, catRes, expRes, depRes, catalogRes, subsRes] = await Promise.all([
+        sb.from('profiles').select('*').eq('id', uidUser).maybeSingle(),
+        sb.from('categories').select('*').eq('user_id', uidUser).order('sort_order', { ascending: true }),
+        sb.from('expenses').select('*').eq('user_id', uidUser).order('spent_on', { ascending: false }),
+        sb.from('savings_deposits').select('*').eq('user_id', uidUser).order('deposited_on', { ascending: false }),
+        sb.from('subscription_catalog').select('*').order('sort_order', { ascending: true }),
+        sb.from('subscriptions').select('*').eq('user_id', uidUser).order('next_charge_on', { ascending: true })
+      ]);
+
+      if (profRes.data) {
+        const p = profRes.data;
+        state.profile.userName = cleanText(p.display_name, 30);
+        if (p.salary_crc != null) state.profile.salaryCRC = num(p.salary_crc, state.profile.salaryCRC);
+        state.profile.payFrequency = p.pay_frequency === 'biweekly' ? 'biweekly' : 'monthly';
+        if (p.primary_bank_id && bankById(p.primary_bank_id)) state.profile.primaryBankId = p.primary_bank_id;
+        state.theme = p.theme === 'light' ? 'light' : 'dark';
+        applyTheme(state.theme);
+        state.exchangeRate.manualOverride = num(p.manual_rate) > 100 ? num(p.manual_rate) : null;
+        state.savings.goalType = p.savings_goal_type === 'percent' ? 'percent' : 'fixed';
+        if (p.savings_goal_value != null) state.savings.goalValue = num(p.savings_goal_value, state.savings.goalValue);
+        state.onboarded = !!p.onboarded;
+        state.profile.notifySubscriptions = p.notify_subscriptions !== false;
+        state.profile.notifyBudget = p.notify_budget !== false;
+      }
+
+      if (Array.isArray(catRes.data)) {
+        state.categories = catRes.data.map((c) => ({
+          id: String(c.id),
+          name: cleanText(c.name, 40),
+          icon: cleanIcon(c.icon),
+          budgetCRC: Math.max(0, Math.round(num(c.budget_crc)))
+        }));
+      }
+
+      if (Array.isArray(expRes.data)) {
+        state.expenses = expRes.data.map((x) => ({
+          id: String(x.id),
+          categoryId: x.category_id ? String(x.category_id) : '',
+          amountOriginal: num(x.amount_original, num(x.amount_crc)),
+          currencyOriginal: x.currency_original === 'USD' ? 'USD' : 'CRC',
+          exchangeRateUsed: num(x.exchange_rate_used) > 0 ? num(x.exchange_rate_used) : FALLBACK_RATE,
+          amountCRC: Math.round(num(x.amount_crc)),
+          description: cleanText(x.description, 80),
+          bankId: bankById(x.bank_id) ? x.bank_id : state.profile.primaryBankId,
+          date: isValidDate(x.spent_on) ? x.spent_on : todayStr(),
+          createdAt: x.created_at ? Date.parse(x.created_at) : Date.now()
+        }));
+      }
+
+      if (Array.isArray(depRes.data)) {
+        state.savings.deposits = depRes.data.map((d) => ({
+          id: String(d.id),
+          amountCRC: Math.round(num(d.amount_crc)),
+          date: isValidDate(d.deposited_on) ? d.deposited_on : todayStr(),
+          note: cleanText(d.note, 80),
+          bankId: bankById(d.bank_id) ? d.bank_id : state.profile.primaryBankId
+        }));
+      }
+
+      if (Array.isArray(catalogRes.data)) subscriptionCatalog = catalogRes.data;
+      if (Array.isArray(subsRes.data)) userSubscriptions = subsRes.data;
+
+      saveState();
+      renderAll();
+    } catch (e) {
+      toast('No se pudo sincronizar con Supabase. Usando datos locales.', { type: 'warn' });
+    }
   }
 
   /* ------------------------------------------------------------------------
      Navegación y modales
      ------------------------------------------------------------------------ */
   function switchView(view) {
-    if (!['dashboard', 'savings', 'currency'].includes(view)) return;
+    if (!['dashboard', 'savings', 'currency', 'subscriptions'].includes(view)) return;
     activeView = view;
-    ['dashboard', 'savings', 'currency'].forEach((v) => {
+    ['dashboard', 'savings', 'currency', 'subscriptions'].forEach((v) => {
       const el = $(`view-${v}`);
       if (el) el.hidden = v !== view;
     });
@@ -680,6 +1034,8 @@
     document.body.classList.remove('modal-open');
     openModalId = null;
     categoryDeleteArmed = false;
+    subDeleteArmed = false;
+    deleteAccountArmed = false;
     resetReset();
     if (lastFocus && typeof lastFocus.focus === 'function') { try { lastFocus.focus({ preventScroll: true }); } catch (e) { /* noop */ } }
   }
@@ -770,7 +1126,7 @@
     }
   }
 
-  function saveExpense(ev) {
+  async function saveExpense(ev) {
     ev.preventDefault();
     const { amount, crc } = currentExpenseCRC();
     const date = $('expense-date').value;
@@ -792,6 +1148,24 @@
       date,
       createdAt: Date.now()
     };
+
+    if (sb && currentUser) {
+      const { data, error } = await sb.from('expenses').insert({
+        category_id: isUUID(expense.categoryId) ? expense.categoryId : null,
+        amount_original: expense.amountOriginal,
+        currency_original: expense.currencyOriginal,
+        exchange_rate_used: expense.exchangeRateUsed,
+        amount_crc: expense.amountCRC,
+        description: expense.description,
+        bank_id: expense.bankId,
+        spent_on: expense.date
+      }).select('id, created_at').single();
+      if (!error && data) {
+        expense.id = String(data.id);
+        expense.createdAt = data.created_at ? Date.parse(data.created_at) : expense.createdAt;
+      }
+    }
+
     state.expenses.push(expense);
     if (monthOf(date) !== state.profile.selectedMonth) state.profile.selectedMonth = monthOf(date);
     saveState();
@@ -805,14 +1179,39 @@
     else toast('Gasto guardado.', { type: 'success' });
   }
 
-  function deleteExpense(id) {
+  async function deleteExpense(id) {
     const idx = state.expenses.findIndex((e) => e.id === id);
     if (idx < 0) return;
     const [removed] = state.expenses.splice(idx, 1);
     saveState();
     renderAll();
+
+    if (sb && currentUser && isUUID(id)) {
+      await sb.from('expenses').delete().eq('id', id).catch(() => {});
+    }
+
     toast('Gasto eliminado.', {
-      action: { label: 'Deshacer', fn: () => { state.expenses.splice(Math.min(idx, state.expenses.length), 0, removed); saveState(); renderAll(); } }
+      action: {
+        label: 'Deshacer',
+        fn: async () => {
+          if (sb && currentUser) {
+            const { data } = await sb.from('expenses').insert({
+              category_id: isUUID(removed.categoryId) ? removed.categoryId : null,
+              amount_original: removed.amountOriginal,
+              currency_original: removed.currencyOriginal,
+              exchange_rate_used: removed.exchangeRateUsed,
+              amount_crc: removed.amountCRC,
+              description: removed.description,
+              bank_id: removed.bankId,
+              spent_on: removed.date
+            }).select('id').single();
+            if (data) removed.id = String(data.id);
+          }
+          state.expenses.splice(Math.min(idx, state.expenses.length), 0, removed);
+          saveState();
+          renderAll();
+        }
+      }
     });
   }
 
@@ -833,7 +1232,8 @@
     showError('category-error', '');
     openModal('modal-category');
   }
-  function saveCategory(ev) {
+
+  async function saveCategory(ev) {
     ev.preventDefault();
     const name = cleanText($('cat-name').value, 40);
     const budgetRaw = $('cat-budget').value.trim();
@@ -843,18 +1243,35 @@
     const icon = cleanIcon($('cat-icon').value);
     const dup = state.categories.some((c) => c.id !== editingCategoryId && c.name.toLowerCase() === name.toLowerCase());
     if (dup) return showError('category-error', 'Ya existe una categoría con ese nombre.');
+
     if (editingCategoryId) {
       const c = state.categories.find((x) => x.id === editingCategoryId);
-      if (c) { c.name = name; c.icon = icon; c.budgetCRC = Math.round(budget); }
+      if (c) {
+        c.name = name; c.icon = icon; c.budgetCRC = Math.round(budget);
+        if (sb && currentUser && isUUID(c.id)) {
+          await sb.from('categories').update({ name: c.name, icon: c.icon, budget_crc: c.budgetCRC }).eq('id', c.id).catch(() => {});
+        }
+      }
     } else {
-      state.categories.push({ id: uid('cat'), name, icon, budgetCRC: Math.round(budget) });
+      const newCat = { id: uid('cat'), name, icon, budgetCRC: Math.round(budget) };
+      if (sb && currentUser) {
+        const { data } = await sb.from('categories').insert({
+          name: newCat.name,
+          icon: newCat.icon,
+          budget_crc: newCat.budgetCRC,
+          sort_order: state.categories.length + 1
+        }).select('id').single();
+        if (data) newCat.id = String(data.id);
+      }
+      state.categories.push(newCat);
     }
     saveState();
     closeModal();
     renderAll();
     toast('Categoría guardada.', { type: 'success' });
   }
-  function deleteCategory() {
+
+  async function deleteCategory() {
     const btn = $('btn-delete-category');
     if (!editingCategoryId) return;
     const used = state.expenses.filter((e) => e.categoryId === editingCategoryId).length;
@@ -869,13 +1286,34 @@
     saveState();
     closeModal();
     renderAll();
+
+    if (sb && currentUser && isUUID(removed.id)) {
+      await sb.from('categories').delete().eq('id', removed.id).catch(() => {});
+    }
+
     toast('Categoría eliminada.', {
-      action: { label: 'Deshacer', fn: () => { state.categories.splice(Math.min(removedIdx, state.categories.length), 0, removed); saveState(); renderAll(); } }
+      action: {
+        label: 'Deshacer',
+        fn: async () => {
+          if (sb && currentUser) {
+            const { data } = await sb.from('categories').insert({
+              name: removed.name,
+              icon: removed.icon,
+              budget_crc: removed.budgetCRC,
+              sort_order: removedIdx + 1
+            }).select('id').single();
+            if (data) removed.id = String(data.id);
+          }
+          state.categories.splice(Math.min(removedIdx, state.categories.length), 0, removed);
+          saveState();
+          renderAll();
+        }
+      }
     });
   }
 
   /* ----- Ahorro ----- */
-  function saveGoal(ev) {
+  async function saveGoal(ev) {
     ev.preventDefault();
     const type = $('goal-type').value === 'percent' ? 'percent' : 'fixed';
     const v = parseAmount($('goal-value').value);
@@ -885,23 +1323,35 @@
     state.savings.goalType = type;
     state.savings.goalValue = v;
     saveState();
+    await syncProfileToSupabase({ savings_goal_type: type, savings_goal_value: v });
     renderAll();
     toast('Meta de ahorro guardada.', { type: 'success' });
   }
-  function saveDeposit(ev) {
+
+  async function saveDeposit(ev) {
     ev.preventDefault();
     const amount = parseAmount($('deposit-amount').value);
     const date = $('deposit-date').value;
     if (!Number.isFinite(amount) || amount <= 0) return showError('deposit-error', 'Ingresa un monto mayor a cero.');
     if (amount > 1e10) return showError('deposit-error', 'Ese monto es demasiado grande.');
     if (!isValidDate(date)) return showError('deposit-error', 'Elige una fecha válida.');
-    state.savings.deposits.push({
+    const dep = {
       id: uid('dep'),
       amountCRC: Math.round(amount),
       date,
       note: cleanText($('deposit-note').value, 80),
       bankId: bankById($('deposit-bank').value) ? $('deposit-bank').value : state.profile.primaryBankId
-    });
+    };
+    if (sb && currentUser) {
+      const { data } = await sb.from('savings_deposits').insert({
+        amount_crc: dep.amountCRC,
+        deposited_on: dep.date,
+        note: dep.note,
+        bank_id: dep.bankId
+      }).select('id').single();
+      if (data) dep.id = String(data.id);
+    }
+    state.savings.deposits.push(dep);
     if (monthOf(date) !== state.profile.selectedMonth) state.profile.selectedMonth = monthOf(date);
     saveState();
     showError('deposit-error', '');
@@ -910,30 +1360,56 @@
     renderAll();
     toast('Aporte registrado.', { type: 'success' });
   }
-  function deleteDeposit(id) {
+
+  async function deleteDeposit(id) {
     const idx = state.savings.deposits.findIndex((d) => d.id === id);
     if (idx < 0) return;
     const [removed] = state.savings.deposits.splice(idx, 1);
     saveState();
     renderAll();
+
+    if (sb && currentUser && isUUID(id)) {
+      await sb.from('savings_deposits').delete().eq('id', id).catch(() => {});
+    }
+
     toast('Aporte eliminado.', {
-      action: { label: 'Deshacer', fn: () => { state.savings.deposits.splice(Math.min(idx, state.savings.deposits.length), 0, removed); saveState(); renderAll(); } }
+      action: {
+        label: 'Deshacer',
+        fn: async () => {
+          if (sb && currentUser) {
+            const { data } = await sb.from('savings_deposits').insert({
+              amount_crc: removed.amountCRC,
+              deposited_on: removed.date,
+              note: removed.note,
+              bank_id: removed.bankId
+            }).select('id').single();
+            if (data) removed.id = String(data.id);
+          }
+          state.savings.deposits.splice(Math.min(idx, state.savings.deposits.length), 0, removed);
+          saveState();
+          renderAll();
+        }
+      }
     });
   }
 
   /* ----- Tasa manual ----- */
-  function saveManualRate(ev) {
+  async function saveManualRate(ev) {
     ev.preventDefault();
     const v = parseAmount($('manual-rate').value);
     if (!Number.isFinite(v) || v < 100 || v > 2000) return toast('Ingresa una tasa entre ₡100 y ₡2.000 por dólar.', { type: 'danger' });
-    state.exchangeRate.manualOverride = Math.round(v * 100) / 100;
+    const rounded = Math.round(v * 100) / 100;
+    state.exchangeRate.manualOverride = rounded;
     saveState();
+    await syncProfileToSupabase({ manual_rate: rounded });
     renderAll();
     toast('Usando tu tasa manual.', { type: 'success' });
   }
-  function clearManualRate() {
+
+  async function clearManualRate() {
     state.exchangeRate.manualOverride = null;
     saveState();
+    await syncProfileToSupabase({ manual_rate: null });
     renderAll();
     toast('Tasa automática activada.', { type: 'success' });
     fetchDailyExchangeRate(false);
@@ -945,11 +1421,15 @@
     $('set-salary').value = String(state.profile.salaryCRC);
     $('set-frequency').value = state.profile.payFrequency;
     $('set-bank').value = state.profile.primaryBankId;
+    if ($('toggle-notify-subs')) $('toggle-notify-subs').checked = state.profile.notifySubscriptions !== false;
+    if ($('toggle-notify-budget')) $('toggle-notify-budget').checked = state.profile.notifyBudget !== false;
     showError('settings-error', '');
     resetReset();
+    updateAccountUI();
     openModal('modal-settings');
   }
-  function saveSettings(ev) {
+
+  async function saveSettings(ev) {
     ev.preventDefault();
     const salary = parseAmount($('set-salary').value);
     if (!Number.isFinite(salary) || salary < 0 || salary > 1e10) return showError('settings-error', 'Ingresa un salario válido.');
@@ -959,13 +1439,20 @@
     if (bankById($('set-bank').value)) state.profile.primaryBankId = $('set-bank').value;
     state.onboarded = true;
     saveState();
+    await syncProfileToSupabase({
+      display_name: state.profile.userName,
+      salary_crc: state.profile.salaryCRC,
+      pay_frequency: state.profile.payFrequency,
+      primary_bank_id: state.profile.primaryBankId,
+      onboarded: true
+    });
     showError('settings-error', '');
     closeModal();
     renderAll();
     toast('Ajustes guardados.', { type: 'success' });
   }
 
-  /* ----- Reinicio con doble confirmación ----- */
+  /* ----- Reinicio local con doble confirmación ----- */
   function resetReset() {
     const p = $('reset-panel'); const i = $('reset-input'); const c = $('btn-reset-confirm');
     if (p) p.hidden = true;
@@ -982,7 +1469,7 @@
     saveState();
     closeModal();
     switchView('dashboard');
-    toast('Datos reiniciados.', { type: 'success' });
+    toast('Datos locales reiniciados.', { type: 'success' });
   }
 
   /* ------------------------------------------------------------------------
@@ -1007,7 +1494,7 @@
   }
   const csvCell = (v) => {
     let s = String(v == null ? '' : v);
-    if (/^[=+\-@]/.test(s)) s = `'${s}`; // evita inyección de fórmulas en Excel
+    if (/^[=+\-@]/.test(s)) s = `'${s}`;
     return `"${s.replace(/"/g, '""')}"`;
   };
   function exportCSV() {
@@ -1067,11 +1554,12 @@
     state.theme = state.theme === 'light' ? 'dark' : 'light';
     applyTheme(state.theme);
     saveState();
+    syncProfileToSupabase({ theme: state.theme });
   }
 
   function populateBankSelects() {
     const html = CR_BANKS.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
-    ['expense-bank', 'deposit-bank', 'set-bank'].forEach((id) => {
+    ['expense-bank', 'deposit-bank', 'set-bank', 'sub-bank'].forEach((id) => {
       const el = $(id);
       if (el) { el.innerHTML = html; el.value = state.profile.primaryBankId; }
     });
@@ -1085,6 +1573,18 @@
       case 'open-settings': openSettings(); break;
       case 'open-category': openCategoryModal(null); break;
       case 'edit-category': openCategoryModal(el.dataset.id); break;
+      case 'open-sub': openSubModal(null, null); break;
+      case 'edit-sub': {
+        const s = userSubscriptions.find((x) => x.id === el.dataset.id);
+        if (s) openSubModal(s, null);
+        break;
+      }
+      case 'pick-catalog': {
+        const c = subscriptionCatalog.find((x) => x.slug === el.dataset.slug);
+        if (c) openSubModal(null, c);
+        break;
+      }
+      case 'delete-sub': deleteSub(); break;
       case 'close-modal': closeModal(); break;
       case 'prev-month': state.profile.selectedMonth = shiftMonth(state.profile.selectedMonth, -1); saveState(); renderAll(); break;
       case 'next-month': state.profile.selectedMonth = shiftMonth(state.profile.selectedMonth, 1); saveState(); renderAll(); break;
@@ -1101,13 +1601,21 @@
       }
       case 'set-currency': expenseDraft.currency = el.dataset.cur === 'USD' ? 'USD' : 'CRC'; syncCurrencySegment(); updateExpensePreview(); break;
       case 'pick-category': expenseDraft.categoryId = el.dataset.id; renderExpenseCategories(); updateExpensePreview(); break;
-      case 'dismiss-onboarding': state.onboarded = true; saveState(); renderDashboard(); break;
+      case 'dismiss-onboarding':
+        state.onboarded = true;
+        saveState();
+        syncProfileToSupabase({ onboarded: true });
+        renderDashboard();
+        break;
       case 'export-csv': exportCSV(); break;
       case 'export-json': exportJSON(); break;
       case 'import-json': { const f = $('import-file'); if (f) { f.value = ''; f.click(); } break; }
       case 'reset-arm': { const p = $('reset-panel'); if (p) { p.hidden = false; const i = $('reset-input'); if (i) i.focus({ preventScroll: false }); } break; }
       case 'reset-cancel': resetReset(); break;
       case 'reset-confirm': confirmReset(); break;
+      case 'logout': handleLogout(); break;
+      case 'open-auth': closeModal(); showAuthScreen(true); break;
+      case 'delete-account': handleDeleteAccount(); break;
       default: break;
     }
     if (ev && action !== 'nav') ev.stopPropagation();
@@ -1135,6 +1643,29 @@
     on('form-goal', 'submit', saveGoal);
     on('form-deposit', 'submit', saveDeposit);
     on('form-manual-rate', 'submit', saveManualRate);
+    on('form-sub', 'submit', saveSub);
+    on('form-auth', 'submit', handleAuthSubmit);
+
+    on('toggle-notify-subs', 'change', (ev) => {
+      state.profile.notifySubscriptions = !!ev.target.checked;
+      saveState();
+      syncProfileToSupabase({ notify_subscriptions: state.profile.notifySubscriptions });
+      toast('Preferencia de suscripciones guardada.', { type: 'success' });
+    });
+    on('toggle-notify-budget', 'change', (ev) => {
+      state.profile.notifyBudget = !!ev.target.checked;
+      saveState();
+      syncProfileToSupabase({ notify_budget: state.profile.notifyBudget });
+      toast('Preferencia de presupuesto guardada.', { type: 'success' });
+    });
+
+    on('auth-guest-btn', 'click', () => {
+      try { localStorage.setItem('colon_guest_mode', '1'); } catch (e) { /* noop */ }
+      showAuthScreen(false);
+    });
+    document.querySelectorAll('#auth-tabs .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => setAuthMode(b.dataset.authMode));
+    });
 
     on('expense-amount', 'input', updateExpensePreview);
     on('expense-date', 'change', updateExpensePreview);
@@ -1156,11 +1687,11 @@
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => { /* la app funciona igual sin SW */ });
+      navigator.serviceWorker.register('/sw.js').catch(() => { /* sin SW funciona igual */ });
     });
   }
 
-  function init() {
+  async function init() {
     applyTheme(state.theme);
     populateBankSelects();
     $('deposit-date').value = todayStr();
@@ -1170,6 +1701,28 @@
     registerServiceWorker();
     if (corruptNotice) toast('Los datos guardados estaban dañados. Empezamos de cero (se conservó una copia).', { type: 'warn', duration: 6000 });
     fetchDailyExchangeRate(false);
+
+    if (sb) {
+      try {
+        const { data } = await sb.auth.getSession();
+        if (data && data.session && data.session.user) {
+          currentUser = data.session.user;
+          updateAccountUI();
+          showAuthScreen(false);
+          await syncFromSupabase();
+        } else {
+          updateAccountUI();
+          const isGuest = localStorage.getItem('colon_guest_mode') === '1';
+          showAuthScreen(!isGuest);
+        }
+      } catch (e) {
+        updateAccountUI();
+        showAuthScreen(false);
+      }
+    } else {
+      updateAccountUI();
+      showAuthScreen(false);
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

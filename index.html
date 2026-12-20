@@ -12,8 +12,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Colón">
   <link rel="manifest" href="/manifest.json">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050507'/%3E%3Ctext x='32' y='47' font-size='42' font-weight='700' text-anchor='middle' fill='%23FAFAFA' font-family='Arial, sans-serif'%3E%E2%82%A1%3C/text%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="/logo.png">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2300E096'/%3E%3Cstop offset='100%25' stop-color='%23008891'/%3E%3C/linearGradient%3E%3ClinearGradient id='g2' x1='0%25' y1='100%25' x2='100%25' y2='0%25'%3E%3Cstop offset='0%25' stop-color='%2300B8D4'/%3E%3Cstop offset='100%25' stop-color='%2300A878'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230B0B0F'/%3E%3Cpath d='M45 21c-3-4-8-6-14-6-10 0-17 7-17 17s7 17 17 17c6 0 11-2 14-6' fill='none' stroke='url(%23g2)' stroke-width='6.5' stroke-linecap='round'/%3E%3Cpath d='M46 19c-4-1-8 1-11 4-5 5-5 13 0 18 3 3 7 5 11 4' fill='none' stroke='url(%23g1)' stroke-width='5' stroke-linecap='round' opacity='0.9'/%3E%3C/svg%3E">
   <script>
     /* Aplica el tema guardado antes del primer pintado para evitar parpadeos. */
     (function () {
@@ -35,12 +36,47 @@
 <body>
   <div class="ambient" aria-hidden="true"><span class="a1"></span><span class="a2"></span><span class="a3"></span></div>
 
+  <!-- PANTALLA DE ACCESO (LOGIN / REGISTRO) -->
+  <section id="auth-screen" class="auth-screen" aria-label="Iniciar sesión" hidden>
+    <div class="auth-card liquid-glass heavy">
+      <div class="auth-brand">
+        <img src="/logo.png" alt="Logo de Colón" class="brand-logo" width="38" height="38" style="object-fit:contain;display:block;flex-shrink:0;" onerror="this.style.display='none'">
+        <span class="brand-name">COLÓN</span>
+      </div>
+      <p class="hint" id="auth-subtitle">Inicia sesión para sincronizar tus finanzas en la nube.</p>
+
+      <div class="segmented auth-seg" id="auth-tabs" role="tablist">
+        <button type="button" class="seg-btn active" role="tab" data-auth-mode="login" aria-selected="true">Iniciar sesión</button>
+        <button type="button" class="seg-btn" role="tab" data-auth-mode="register" aria-selected="false">Crear cuenta</button>
+      </div>
+
+      <form id="form-auth" class="form-grid" novalidate>
+        <div class="field" id="auth-name-field" hidden>
+          <label for="auth-name">Tu nombre</label>
+          <input type="text" id="auth-name" maxlength="30" autocomplete="name" placeholder="Ej. María">
+        </div>
+        <div class="field">
+          <label for="auth-email">Correo electrónico</label>
+          <input type="email" id="auth-email" autocomplete="email" placeholder="tu@correo.com" required>
+        </div>
+        <div class="field">
+          <label for="auth-password">Contraseña</label>
+          <input type="password" id="auth-password" autocomplete="current-password" placeholder="Mínimo 6 caracteres" required>
+        </div>
+        <p class="form-error" id="auth-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="auth-submit">Entrar</button>
+      </form>
+
+      <button type="button" class="btn btn-ghost btn-block btn-sm" id="auth-guest-btn">Continuar solo en este dispositivo</button>
+    </div>
+  </section>
+
   <div class="app">
     <!-- ENCABEZADO FLOTANTE -->
     <header class="app-header liquid-glass" id="app-header">
       <div class="header-row">
         <div class="brand" aria-label="Colón">
-          <span class="brand-mark" aria-hidden="true">₡</span>
+          <img src="/logo.png" alt="Logo de Colón" class="brand-logo" width="30" height="30" style="object-fit:contain;display:block;flex-shrink:0;" onerror="this.style.display='none'">
           <span class="brand-name">COLÓN</span>
         </div>
         <div class="header-actions">
@@ -221,6 +257,25 @@
           </div>
         </form>
       </section>
+
+      <!-- ============ SUSCRIPCIONES ============ -->
+      <section id="view-subscriptions" class="view" aria-label="Suscripciones" hidden>
+        <article class="hero liquid-glass">
+          <p class="label">Total mensual estimado</p>
+          <p class="hero-salary" id="subs-total-crc">₡0</p>
+          <p class="hero-salary-usd" id="subs-total-usd">≈ $0.00 USD</p>
+          <p class="hero-meta"><span id="subs-count">0</span> activas · <span id="subs-next-label">—</span></p>
+        </article>
+
+        <div class="section-head">
+          <h2>Mis suscripciones</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-new-sub" data-action="open-sub">+ Nueva</button>
+        </div>
+        <ul class="rows liquid-glass" id="subs-list"></ul>
+
+        <div class="section-head"><h2>Agregar del catálogo</h2></div>
+        <div class="cat-grid" id="subs-catalog-grid"></div>
+      </section>
     </main>
   </div>
 
@@ -237,6 +292,10 @@
     <button type="button" class="dock-item" data-action="nav" data-view="currency">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><path d="M16.5 7.5c-.8-1.2-2.4-2-4.5-2-2.6 0-4.5 1.3-4.5 3.2 0 4.4 9.5 2.3 9.5 6.6 0 2-2 3.2-5 3.2-2.3 0-4-.9-5-2.3"/></svg>
       <span>USD</span>
+    </button>
+    <button type="button" class="dock-item" data-action="nav" data-view="subscriptions">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></svg>
+      <span>Suscrip.</span>
     </button>
     <button type="button" class="dock-add" id="btn-add-expense" data-action="open-expense" aria-label="Agregar gasto">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -322,6 +381,72 @@
     </div>
   </div>
 
+  <!-- SHEET: SUSCRIPCIÓN -->
+  <div class="sheet-overlay" id="modal-sub" role="dialog" aria-modal="true" aria-labelledby="sub-title" aria-hidden="true">
+    <div class="sheet liquid-glass heavy">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2 id="sub-title">Nueva suscripción</h2>
+        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <form id="form-sub" class="form-grid" novalidate>
+        <div class="field-row">
+          <div class="field field-icon">
+            <label for="sub-icon">Ícono</label>
+            <input type="text" id="sub-icon" maxlength="4" autocomplete="off" value="📦">
+          </div>
+          <div class="field">
+            <label for="sub-name">Nombre</label>
+            <input type="text" id="sub-name" maxlength="40" autocomplete="off" placeholder="Ej. Netflix">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sub-amount">Monto</label>
+            <input type="text" id="sub-amount" inputmode="decimal" autocomplete="off" placeholder="9.99">
+          </div>
+          <div class="field">
+            <label for="sub-currency">Moneda</label>
+            <select id="sub-currency">
+              <option value="USD">$ USD</option>
+              <option value="CRC">₡ CRC</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sub-cycle">Ciclo de cobro</label>
+            <select id="sub-cycle">
+              <option value="monthly">Mensual</option>
+              <option value="yearly">Anual</option>
+              <option value="quarterly">Trimestral</option>
+              <option value="weekly">Semanal</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sub-next-date">Próximo cobro</label>
+            <input type="date" id="sub-next-date">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sub-bank">Método de pago</label>
+            <select id="sub-bank"></select>
+          </div>
+          <div class="field">
+            <label for="sub-remind">Avisar días antes</label>
+            <input type="number" id="sub-remind" min="0" max="30" value="1">
+          </div>
+        </div>
+        <p class="form-error" id="sub-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block">Guardar suscripción</button>
+        <button type="button" class="btn btn-danger btn-block" id="btn-delete-sub" data-action="delete-sub" hidden>Eliminar suscripción</button>
+      </form>
+    </div>
+  </div>
+
   <!-- SHEET: AJUSTES -->
   <div class="sheet-overlay" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true">
     <div class="sheet liquid-glass heavy">
@@ -358,6 +483,18 @@
         <button type="submit" class="btn btn-primary btn-block">Guardar ajustes</button>
       </form>
 
+      <p class="label settings-label">Notificaciones</p>
+      <div class="card-inline">
+        <label class="row" style="cursor:pointer;padding:6px 0;">
+          <span class="row-main"><span class="row-title" style="display:block;">Avisos de suscripciones</span><span class="row-sub">Recordatorio antes de cada cobro</span></span>
+          <input type="checkbox" id="toggle-notify-subs" checked>
+        </label>
+        <label class="row" style="cursor:pointer;padding:6px 0;">
+          <span class="row-main"><span class="row-title" style="display:block;">Alertas de presupuesto</span><span class="row-sub">Aviso al llegar al 80% y al 100%</span></span>
+          <input type="checkbox" id="toggle-notify-budget" checked>
+        </label>
+      </div>
+
       <p class="label settings-label">Tus datos</p>
       <div class="settings-actions">
         <button type="button" class="btn btn-ghost" data-action="export-csv">Exportar CSV</button>
@@ -366,22 +503,31 @@
         <input type="file" id="import-file" accept="application/json,.json" hidden>
       </div>
 
+      <p class="label settings-label">Cuenta en la nube</p>
+      <div class="card-inline">
+        <p class="hint" id="settings-account-email">No has iniciado sesión.</p>
+        <button type="button" class="btn btn-ghost btn-block" id="btn-logout" data-action="logout" hidden>Cerrar sesión</button>
+        <button type="button" class="btn btn-primary btn-block" id="btn-open-auth" data-action="open-auth">Iniciar sesión / Crear cuenta</button>
+      </div>
+
       <p class="label settings-label">Zona de riesgo</p>
-      <button type="button" class="btn btn-danger btn-block" id="btn-reset" data-action="reset-arm">Reiniciar datos</button>
+      <button type="button" class="btn btn-danger btn-block" id="btn-reset" data-action="reset-arm">Reiniciar datos locales</button>
       <div class="reset-panel" id="reset-panel" hidden>
-        <p class="hint">Esto borra todo: gastos, ahorros y categorías. Escribe <strong>BORRAR</strong> para confirmar.</p>
+        <p class="hint">Esto borra todo en este dispositivo. Escribe <strong>BORRAR</strong> para confirmar.</p>
         <input type="text" id="reset-input" autocomplete="off" autocapitalize="characters" placeholder="BORRAR" aria-label="Escribe BORRAR para confirmar">
         <div class="field-row">
           <button type="button" class="btn btn-ghost" data-action="reset-cancel">Cancelar</button>
           <button type="button" class="btn btn-danger" id="btn-reset-confirm" data-action="reset-confirm" disabled>Borrar todo</button>
         </div>
       </div>
+      <button type="button" class="btn btn-danger btn-block" id="btn-delete-account" data-action="delete-account" hidden style="margin-top:8px;">Eliminar mi cuenta en la nube</button>
     </div>
   </div>
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <noscript><p style="padding:24px;font-family:sans-serif">Colón necesita JavaScript para funcionar.</p></noscript>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/app.js"></script>
 </body>
 </html>

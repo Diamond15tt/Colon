@@ -422,3 +422,80 @@ h2 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0.01ms !important; }
 }
+/* --------------------------------------------------------------------------
+   Pantalla de autenticación (Login / Registro)
+   -------------------------------------------------------------------------- */
+.auth-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg-canvas);
+  overflow-y: auto;
+}
+.auth-card {
+  width: min(420px, 100%);
+  border-radius: var(--radius-lg);
+  padding: 28px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.auth-card .hint {
+  text-align: center;
+}
+.auth-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+}
+.auth-seg .seg-btn {
+  text-align: center;
+}
+.card-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.auth-screen { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--bg-canvas); overflow-y: auto; }
+.auth-card { width: min(420px, 100%); border-radius: var(--radius-lg); padding: 28px 22px; display: flex; flex-direction: column; gap: 16px; }
+.auth-brand { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.auth-card .hint { text-align: center; }
+.auth-seg { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+.auth-seg .seg-btn { text-align: center; }
+.card-inline { display: flex; flex-direction: column; gap: 8px; }
+.dock { width: min(460px, calc(100% - 24px)); }
+.brand,
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-logo {
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  /* Compensa el margen transparente que suele traer el PNG */
+  transform: scale(1.25);
+  transform-origin: center;
+}
+
+.app-header .brand-logo {
+  width: 44px;
+  height: 44px;
+}
+
+.auth-brand .brand-logo {
+  width: 72px;
+  height: 72px;
+}
