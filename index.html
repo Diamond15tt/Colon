@@ -3,392 +3,1279 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Colón · Finanzas personales</title>
+
+  <title>COLÓN · Finanzas personales</title>
   <meta name="description" content="COLÓN es tu espacio de finanzas personales: organiza presupuestos, registra gastos, controla ahorros y consulta el tipo de cambio USD/CRC.">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="format-detection" content="telephone=no">
+
+  <!-- El panel contiene información financiera privada. -->
   <meta name="robots" content="noindex, nofollow">
+
   <meta name="theme-color" content="#050507" id="meta-theme-color">
   <meta name="color-scheme" content="dark light">
+
+  <!-- Compatibilidad con dispositivos móviles y PWA -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Colón">
+  <meta name="apple-mobile-web-app-title" content="COLÓN">
+
   <link rel="manifest" href="/manifest.json">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+
   <link rel="apple-touch-icon" href="/logo.png">
   <link rel="icon" type="image/png" href="/logo.png">
+
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2300E096'/%3E%3Cstop offset='100%25' stop-color='%23008891'/%3E%3C/linearGradient%3E%3ClinearGradient id='g2' x1='0%25' y1='100%25' x2='100%25' y2='0%25'%3E%3Cstop offset='0%25' stop-color='%2300B8D4'/%3E%3Cstop offset='100%25' stop-color='%2300A878'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230B0B0F'/%3E%3Cpath d='M45 21c-3-4-8-6-14-6-10 0-17 7-17 17s7 17 17 17c6 0 11-2 14-6' fill='none' stroke='url(%23g2)' stroke-width='6.5' stroke-linecap='round'/%3E%3Cpath d='M46 19c-4-1-8 1-11 4-5 5-5 13 0 18 3 3 7 5 11 4' fill='none' stroke='url(%23g1)' stroke-width='5' stroke-linecap='round' opacity='0.9'/%3E%3C/svg%3E">
+
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Saltar al contenido principal</a>
-  <div class="ambient" aria-hidden="true"><span class="a1"></span><span class="a2"></span><span class="a3"></span></div>
 
-  <!-- PANTALLA DE ACCESO (LOGIN / REGISTRO) -->
-  <section id="auth-screen" class="auth-screen" aria-label="Iniciar sesión" hidden>
+<body>
+
+  <a class="skip-link" href="#main">Saltar al contenido principal</a>
+
+  <div class="ambient" aria-hidden="true">
+    <span class="a1"></span>
+    <span class="a2"></span>
+    <span class="a3"></span>
+  </div>
+
+  <!-- =========================================================
+       AUTENTICACIÓN
+       ========================================================= -->
+
+  <section
+    id="auth-screen"
+    class="auth-screen"
+    aria-labelledby="auth-title"
+    hidden
+  >
     <div class="auth-card liquid-glass heavy">
+
+      <h1 class="sr-only" id="auth-title">Acceso a COLÓN</h1>
+
       <div class="auth-brand">
-        <img src="/logo.png" alt="" class="brand-logo" width="58" height="58" aria-hidden="true">
+        <img
+          src="/logo.png"
+          alt=""
+          class="brand-logo"
+          width="58"
+          height="58"
+          aria-hidden="true"
+        >
         <span class="brand-name">COLÓN</span>
       </div>
-      <p class="hint" id="auth-subtitle">Inicia sesión para sincronizar tus finanzas en la nube.</p>
 
-      <div class="segmented auth-seg" id="auth-tabs" role="tablist">
-        <button type="button" class="seg-btn active" role="tab" data-auth-mode="login" aria-selected="true">Iniciar sesión</button>
-        <button type="button" class="seg-btn" role="tab" data-auth-mode="register" aria-selected="false">Crear cuenta</button>
+      <p class="hint" id="auth-subtitle">
+        Inicia sesión para sincronizar tus finanzas en la nube.
+      </p>
+
+      <div
+        class="segmented auth-seg"
+        id="auth-tabs"
+        role="tablist"
+        aria-label="Tipo de acceso"
+      >
+        <button
+          type="button"
+          class="seg-btn active"
+          role="tab"
+          data-auth-mode="login"
+          aria-selected="true"
+        >
+          Iniciar sesión
+        </button>
+
+        <button
+          type="button"
+          class="seg-btn"
+          role="tab"
+          data-auth-mode="register"
+          aria-selected="false"
+        >
+          Crear cuenta
+        </button>
       </div>
 
-      <form id="form-auth" class="form-grid" novalidate>
+      <form
+        id="form-auth"
+        class="form-grid"
+        novalidate
+      >
+
         <div class="field" id="auth-name-field" hidden>
           <label for="auth-name">Tu nombre</label>
-          <input type="text" id="auth-name" maxlength="30" autocomplete="name" placeholder="Ej. María">
+
+          <input
+            type="text"
+            id="auth-name"
+            maxlength="30"
+            autocomplete="name"
+            placeholder="Ej. María"
+          >
         </div>
+
         <div class="field">
           <label for="auth-email">Correo electrónico</label>
-          <input type="email" id="auth-email" autocomplete="email" placeholder="tu@correo.com" required>
+
+          <input
+            type="email"
+            id="auth-email"
+            autocomplete="email"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="tu@correo.com"
+            required
+          >
         </div>
+
         <div class="field">
           <label for="auth-password">Contraseña</label>
-          <input type="password" id="auth-password" minlength="8" maxlength="128" autocomplete="current-password" placeholder="Mínimo 8 caracteres" required>
+
+          <input
+            type="password"
+            id="auth-password"
+            minlength="8"
+            maxlength="128"
+            autocomplete="current-password"
+            placeholder="Mínimo 8 caracteres"
+            required
+          >
         </div>
-        <p class="form-error" id="auth-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block" id="auth-submit">Entrar</button>
+
+        <p
+          class="form-error"
+          id="auth-error"
+          role="alert"
+          aria-live="polite"
+          hidden
+        ></p>
+
+        <button
+          type="submit"
+          class="btn btn-primary btn-block"
+          id="auth-submit"
+        >
+          Entrar
+        </button>
+
       </form>
 
-      <button type="button" class="btn btn-ghost btn-block btn-sm" id="auth-guest-btn">Continuar solo en este dispositivo</button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-block btn-sm"
+        id="auth-guest-btn"
+      >
+        Continuar solo en este dispositivo
+      </button>
+
     </div>
   </section>
 
+  <!-- =========================================================
+       APLICACIÓN PRINCIPAL
+       ========================================================= -->
+
   <div class="app">
-    <!-- ENCABEZADO FLOTANTE -->
+
+    <!-- ENCABEZADO -->
+
     <header class="app-header liquid-glass" id="app-header">
+
       <div class="header-row">
-        <div class="brand" aria-label="Colón">
-          <img src="/logo.png" alt="" class="brand-logo" width="34" height="34" aria-hidden="true">
+
+        <div class="brand" aria-label="COLÓN">
+          <img
+            src="/logo.png"
+            alt=""
+            class="brand-logo"
+            width="34"
+            height="34"
+            aria-hidden="true"
+          >
+
           <span class="brand-name">COLÓN</span>
         </div>
+
         <div class="header-actions">
-          <button type="button" class="chip chip-btn" id="bank-chip" data-action="open-settings" aria-label="Banco principal. Abrir ajustes">BNCR</button>
-          <button type="button" class="icon-btn" id="btn-theme" data-action="toggle-theme" aria-label="Cambiar tema claro u oscuro">
-            <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg>
-            <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+
+          <button
+            type="button"
+            class="chip chip-btn"
+            id="bank-chip"
+            data-action="open-settings"
+            aria-label="Banco principal. Abrir ajustes"
+          >
+            BNCR
           </button>
-          <button type="button" class="icon-btn" data-action="open-settings" aria-label="Ajustes">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1-2.1"/></svg>
+
+          <button
+            type="button"
+            class="icon-btn"
+            id="btn-theme"
+            data-action="toggle-theme"
+            aria-label="Cambiar tema claro u oscuro"
+          >
+            <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8-1.8"/>
+            </svg>
+
+            <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>
+            </svg>
           </button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="open-settings"
+            aria-label="Abrir ajustes"
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1-2.1"/>
+            </svg>
+          </button>
+
         </div>
       </div>
+
       <div class="month-switch" role="group" aria-label="Seleccionar mes">
-        <button type="button" class="icon-btn small" data-action="prev-month" aria-label="Mes anterior">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn small"
+          data-action="prev-month"
+          aria-label="Mes anterior"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m15 5-7 7 7 7"/>
+          </svg>
         </button>
-        <span class="month-label" id="month-label" aria-live="polite">Diciembre 2026</span>
-        <button type="button" class="icon-btn small" data-action="next-month" aria-label="Mes siguiente">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+
+        <span
+          class="month-label"
+          id="month-label"
+          aria-live="polite"
+        >
+          Diciembre 2026
+        </span>
+
+        <button
+          type="button"
+          class="icon-btn small"
+          data-action="next-month"
+          aria-label="Mes siguiente"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 5 7 7-7 7"/>
+          </svg>
         </button>
+
       </div>
+
     </header>
 
+    <!-- CONTENIDO -->
+
     <main id="main">
-      <h1 class="sr-only">Colón: finanzas personales</h1>
-      <!-- ============ INICIO ============ -->
-      <section id="view-dashboard" class="view" aria-label="Inicio">
+
+      <h1 class="sr-only">COLÓN: finanzas personales</h1>
+
+      <!-- =====================================================
+           INICIO
+           ===================================================== -->
+
+      <section
+        id="view-dashboard"
+        class="view"
+        aria-label="Inicio"
+      >
+
         <div class="onboarding liquid-glass" id="onboarding-card" hidden>
+
           <p class="onboarding-title">Datos de ejemplo</p>
-          <p class="onboarding-text">Empezamos con un salario de ₡1.100.000 y cinco categorías. Cámbialo a tu realidad en un toque.</p>
+
+          <p class="onboarding-text">
+            Empezamos con un salario de ₡1.100.000 y cinco categorías.
+            Cámbialo a tu realidad en un toque.
+          </p>
+
           <div class="onboarding-actions">
-            <button type="button" class="btn btn-primary btn-sm" data-action="open-settings">Editar mi salario</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-onboarding">Entendido</button>
+
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-action="open-settings"
+            >
+              Editar mi salario
+            </button>
+
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              data-action="dismiss-onboarding"
+            >
+              Entendido
+            </button>
+
           </div>
         </div>
 
         <article class="hero liquid-glass" aria-label="Resumen del mes">
-          <p class="hero-greeting" id="hero-greeting">Resumen del mes</p>
+
+          <p class="hero-greeting" id="hero-greeting">
+            Resumen del mes
+          </p>
+
           <div class="hero-top">
             <div>
-              <p class="label" id="hero-salary-label">Salario mensual</p>
-              <p class="hero-salary" id="hero-salary-crc">₡0</p>
-              <p class="hero-salary-usd" id="hero-salary-usd">$0.00</p>
+
+              <p class="label" id="hero-salary-label">
+                Salario mensual
+              </p>
+
+              <p class="hero-salary" id="hero-salary-crc">
+                ₡0
+              </p>
+
+              <p class="hero-salary-usd" id="hero-salary-usd">
+                $0.00
+              </p>
+
             </div>
           </div>
+
           <div class="hero-available-block">
+
             <p class="label">Disponible real</p>
-            <p class="hero-available" id="hero-available">₡0</p>
+
+            <p class="hero-available" id="hero-available">
+              ₡0
+            </p>
+
           </div>
-          <div class="bar" role="progressbar" aria-label="Porcentaje del ingreso utilizado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="hero-progress">
+
+          <div
+            class="bar"
+            role="progressbar"
+            aria-label="Porcentaje del ingreso utilizado"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            id="hero-progress"
+          >
             <div class="bar-fill" id="hero-progress-fill"></div>
           </div>
-          <p class="hero-meta"><span id="hero-percent">0%</span> del ingreso usado · <span id="hero-daily">—</span></p>
+
+          <p class="hero-meta">
+            <span id="hero-percent">0%</span>
+            del ingreso usado ·
+            <span id="hero-daily">—</span>
+          </p>
+
           <div class="metrics">
-            <div class="metric"><p class="label">Presupuestado</p><p class="metric-value" id="metric-budgeted">₡0</p></div>
-            <div class="metric"><p class="label">Gastado</p><p class="metric-value" id="metric-spent">₡0</p></div>
-            <div class="metric"><p class="label">Ahorrado</p><p class="metric-value" id="metric-saved">₡0</p></div>
+
+            <div class="metric">
+              <p class="label">Presupuestado</p>
+              <p class="metric-value" id="metric-budgeted">₡0</p>
+            </div>
+
+            <div class="metric">
+              <p class="label">Gastado</p>
+              <p class="metric-value" id="metric-spent">₡0</p>
+            </div>
+
+            <div class="metric">
+              <p class="label">Ahorrado</p>
+              <p class="metric-value" id="metric-saved">₡0</p>
+            </div>
+
           </div>
+
         </article>
 
         <div class="section-head">
+
           <h2>Presupuestos</h2>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-new-category" data-action="open-category">+ Nueva</button>
+
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            id="btn-new-category"
+            data-action="open-category"
+          >
+            + Nueva
+          </button>
+
         </div>
+
         <div class="stack" id="category-list"></div>
 
         <div class="section-head">
           <h2 id="recent-movements-title">Últimos movimientos</h2>
         </div>
-        <ul class="rows liquid-glass" id="expense-list" aria-labelledby="recent-movements-title"></ul>
+
+        <ul
+          class="rows liquid-glass"
+          id="expense-list"
+          aria-labelledby="recent-movements-title"
+        ></ul>
+
       </section>
 
-      <!-- ============ AHORRO ============ -->
-      <section id="view-savings" class="view" aria-label="Ahorro" hidden>
+      <!-- =====================================================
+           AHORRO
+           ===================================================== -->
+
+      <section
+        id="view-savings"
+        class="view"
+        aria-label="Ahorro"
+        hidden
+      >
+
         <article class="hero liquid-glass">
+
           <p class="label">Meta de ahorro del mes</p>
-          <p class="hero-salary" id="savings-goal-amount">₡0</p>
-          <p class="hero-salary-usd" id="savings-goal-usd">$0.00</p>
+
+          <p class="hero-salary" id="savings-goal-amount">
+            ₡0
+          </p>
+
+          <p class="hero-salary-usd" id="savings-goal-usd">
+            $0.00
+          </p>
+
           <div class="hero-available-block">
+
             <p class="label">Ahorrado este mes</p>
-            <p class="hero-available" id="savings-saved">₡0</p>
+
+            <p class="hero-available" id="savings-saved">
+              ₡0
+            </p>
+
           </div>
-          <div class="bar" role="progressbar" aria-label="Avance de la meta de ahorro" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="savings-progress">
+
+          <div
+            class="bar"
+            role="progressbar"
+            aria-label="Avance de la meta de ahorro"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            id="savings-progress"
+          >
             <div class="bar-fill safe" id="savings-progress-fill"></div>
           </div>
-          <p class="hero-meta"><span id="savings-percent">0%</span> de la meta · <span id="savings-note">—</span></p>
+
+          <p class="hero-meta">
+            <span id="savings-percent">0%</span>
+            de la meta ·
+            <span id="savings-note">—</span>
+          </p>
+
         </article>
 
-        <div class="section-head"><h2>Meta mensual</h2></div>
-        <form class="card liquid-glass form-grid" id="form-goal" novalidate>
+        <div class="section-head">
+          <h2>Meta mensual</h2>
+        </div>
+
+        <form
+          class="card liquid-glass form-grid"
+          id="form-goal"
+          novalidate
+        >
+
           <div class="field">
+
             <label for="goal-type">Tipo de meta</label>
+
             <select id="goal-type">
               <option value="fixed">Monto fijo (₡)</option>
               <option value="percent">% del salario</option>
             </select>
+
           </div>
+
           <div class="field">
-            <label for="goal-value" id="goal-value-label">Monto (₡)</label>
-            <input type="text" id="goal-value" inputmode="decimal" autocomplete="off" placeholder="150000">
+
+            <label for="goal-value" id="goal-value-label">
+              Monto (₡)
+            </label>
+
+            <input
+              type="text"
+              id="goal-value"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="150000"
+            >
+
           </div>
-          <button type="submit" class="btn btn-primary">Guardar meta</button>
+
+          <button type="submit" class="btn btn-primary">
+            Guardar meta
+          </button>
+
         </form>
 
-        <div class="section-head"><h2>Registrar aporte</h2></div>
-        <form class="card liquid-glass form-grid" id="form-deposit" novalidate>
-          <div class="field">
-            <label for="deposit-amount">Monto (₡)</label>
-            <input type="text" id="deposit-amount" inputmode="decimal" autocomplete="off" placeholder="25000">
-          </div>
-          <div class="field-row">
-            <div class="field">
-              <label for="deposit-date">Fecha</label>
-              <input type="date" id="deposit-date">
-            </div>
-            <div class="field">
-              <label for="deposit-bank">Banco o cuenta</label>
-              <select id="deposit-bank"></select>
-            </div>
-          </div>
-          <div class="field">
-            <label for="deposit-note">Nota (opcional)</label>
-            <input type="text" id="deposit-note" maxlength="80" autocomplete="off" placeholder="Ej. Ahorro quincenal">
-          </div>
-          <p class="form-error" id="deposit-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary">Agregar aporte</button>
-        </form>
-
-        <div class="section-head"><h2 id="monthly-deposits-title">Aportes del mes</h2></div>
-        <ul class="rows liquid-glass" id="deposit-list" aria-labelledby="monthly-deposits-title"></ul>
-      </section>
-            <!-- ============ USD ============ -->
-      <section id="view-currency" class="view" aria-label="Tipo de cambio" hidden>
-        <article class="hero liquid-glass">
-          <p class="label">Dólar hoy</p>
-          <p class="hero-salary" id="rate-value">₡0,00</p>
-          <p class="hero-salary-usd">por cada US$1</p>
-          <div class="chip-row">
-            <span class="chip chip-info" id="rate-chip">—</span>
-            <span class="chip chip-warn" id="offline-chip" hidden>Sin conexión · tasa guardada</span>
-          </div>
-          <button type="button" class="btn btn-primary" id="btn-refresh-rate" data-action="refresh-rate">Actualizar ahora</button>
-        </article>
-
-        <div class="section-head"><h2>Conversor</h2></div>
-        <div class="card liquid-glass form-grid">
-          <div class="field-row">
-            <div class="field">
-              <label for="conv-usd">Dólares (US$)</label>
-              <input type="text" id="conv-usd" inputmode="decimal" autocomplete="off" placeholder="100">
-            </div>
-            <div class="field">
-              <label for="conv-crc">Colones (₡)</label>
-              <input type="text" id="conv-crc" inputmode="decimal" autocomplete="off" placeholder="44307">
-            </div>
-          </div>
-          <p class="conv-result" id="conv-result" aria-live="polite">—</p>
-          <div class="quick-row" role="group" aria-label="Montos rápidos">
-            <button type="button" class="chip chip-btn" data-action="quick-convert" data-cur="USD" data-val="10">$10</button>
-            <button type="button" class="chip chip-btn" data-action="quick-convert" data-cur="USD" data-val="50">$50</button>
-            <button type="button" class="chip chip-btn" data-action="quick-convert" data-cur="USD" data-val="100">$100</button>
-            <button type="button" class="chip chip-btn" data-action="quick-convert" data-cur="CRC" data-val="10000">₡10.000</button>
-            <button type="button" class="chip chip-btn" data-action="quick-convert" data-cur="CRC" data-val="50000">₡50.000</button>
-          </div>
+        <div class="section-head">
+          <h2>Registrar aporte</h2>
         </div>
 
-        <div class="section-head"><h2>Tasa manual</h2></div>
-        <form class="card liquid-glass form-grid" id="form-manual-rate" novalidate>
-          <p class="hint">Si tu banco usa otro tipo de cambio, ingrésalo aquí y se usará en tus gastos en dólares.</p>
+        <form
+          class="card liquid-glass form-grid"
+          id="form-deposit"
+          novalidate
+        >
+
           <div class="field">
-            <label for="manual-rate">Colones por dólar</label>
-            <input type="text" id="manual-rate" inputmode="decimal" autocomplete="off" placeholder="443,07">
+
+            <label for="deposit-amount">Monto (₡)</label>
+
+            <input
+              type="text"
+              id="deposit-amount"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="25000"
+            >
+
           </div>
+
           <div class="field-row">
-            <button type="submit" class="btn btn-primary">Usar esta tasa</button>
-            <button type="button" class="btn btn-ghost" id="btn-clear-manual" data-action="clear-manual-rate" hidden>Volver a automática</button>
+
+            <div class="field">
+
+              <label for="deposit-date">Fecha</label>
+
+              <input
+                type="date"
+                id="deposit-date"
+              >
+
+            </div>
+
+            <div class="field">
+
+              <label for="deposit-bank">Banco o cuenta</label>
+
+              <select id="deposit-bank"></select>
+
+            </div>
+
           </div>
+
+          <div class="field">
+
+            <label for="deposit-note">Nota (opcional)</label>
+
+            <input
+              type="text"
+              id="deposit-note"
+              maxlength="80"
+              autocomplete="off"
+              placeholder="Ej. Ahorro quincenal"
+            >
+
+          </div>
+
+          <p
+            class="form-error"
+            id="deposit-error"
+            role="alert"
+            hidden
+          ></p>
+
+          <button type="submit" class="btn btn-primary">
+            Agregar aporte
+          </button>
+
         </form>
+
+        <div class="section-head">
+          <h2 id="monthly-deposits-title">Aportes del mes</h2>
+        </div>
+
+        <ul
+          class="rows liquid-glass"
+          id="deposit-list"
+          aria-labelledby="monthly-deposits-title"
+        ></ul>
+
       </section>
 
-      <!-- ============ SUSCRIPCIONES ============ -->
-      <section id="view-subscriptions" class="view" aria-label="Suscripciones" hidden>
+      <!-- =====================================================
+           TIPO DE CAMBIO
+           ===================================================== -->
+
+      <section
+        id="view-currency"
+        class="view"
+        aria-label="Tipo de cambio"
+        hidden
+      >
+
         <article class="hero liquid-glass">
-          <p class="label">Total mensual estimado</p>
-          <p class="hero-salary" id="subs-total-crc">₡0</p>
-          <p class="hero-salary-usd" id="subs-total-usd">≈ $0.00 USD</p>
-          <p class="hero-meta"><span id="subs-count">0</span> activas · <span id="subs-next-label">—</span></p>
+
+          <p class="label">Dólar hoy</p>
+
+          <p class="hero-salary" id="rate-value">
+            ₡0,00
+          </p>
+
+          <p class="hero-salary-usd">
+            por cada US$1
+          </p>
+
+          <div class="chip-row">
+
+            <span class="chip chip-info" id="rate-chip">
+              —
+            </span>
+
+            <span
+              class="chip chip-warn"
+              id="offline-chip"
+              hidden
+            >
+              Sin conexión · tasa guardada
+            </span>
+
+          </div>
+
+          <button
+            type="button"
+            class="btn btn-primary"
+            id="btn-refresh-rate"
+            data-action="refresh-rate"
+          >
+            Actualizar ahora
+          </button>
+
         </article>
 
         <div class="section-head">
-          <h2>Mis suscripciones</h2>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-new-sub" data-action="open-sub">+ Nueva</button>
+          <h2>Conversor</h2>
         </div>
-        <ul class="rows liquid-glass" id="subs-list" aria-labelledby="subscriptions-title"></ul>
 
-        <div class="section-head"><h2>Agregar del catálogo</h2></div>
-        <div class="cat-grid" id="subs-catalog-grid"></div>
+        <div class="card liquid-glass form-grid">
+
+          <div class="field-row">
+
+            <div class="field">
+
+              <label for="conv-usd">Dólares (US$)</label>
+
+              <input
+                type="text"
+                id="conv-usd"
+                inputmode="decimal"
+                autocomplete="off"
+                placeholder="100"
+              >
+
+            </div>
+
+            <div class="field">
+
+              <label for="conv-crc">Colones (₡)</label>
+
+              <input
+                type="text"
+                id="conv-crc"
+                inputmode="decimal"
+                autocomplete="off"
+                placeholder="44307"
+              >
+
+            </div>
+
+          </div>
+
+          <p
+            class="conv-result"
+            id="conv-result"
+            aria-live="polite"
+          >
+            —
+          </p>
+
+          <div class="quick-row" role="group" aria-label="Montos rápidos">
+
+            <button
+              type="button"
+              class="chip chip-btn"
+              data-action="quick-convert"
+              data-cur="USD"
+              data-val="10"
+            >
+              $10
+            </button>
+
+            <button
+              type="button"
+              class="chip chip-btn"
+              data-action="quick-convert"
+              data-cur="USD"
+              data-val="50"
+            >
+              $50
+            </button>
+
+            <button
+              type="button"
+              class="chip chip-btn"
+              data-action="quick-convert"
+              data-cur="USD"
+              data-val="100"
+            >
+              $100
+            </button>
+
+            <button
+              type="button"
+              class="chip chip-btn"
+              data-action="quick-convert"
+              data-cur="CRC"
+              data-val="10000"
+            >
+              ₡10.000
+            </button>
+
+            <button
+              type="button"
+              class="chip chip-btn"
+              data-action="quick-convert"
+              data-cur="CRC"
+              data-val="50000"
+            >
+              ₡50.000
+            </button>
+
+          </div>
+
+        </div>
+
+        <div class="section-head">
+          <h2>Tasa manual</h2>
+        </div>
+
+        <form
+          class="card liquid-glass form-grid"
+          id="form-manual-rate"
+          novalidate
+        >
+
+          <p class="hint">
+            Si tu banco usa otro tipo de cambio, ingrésalo aquí
+            y se usará en tus gastos en dólares.
+          </p>
+
+          <div class="field">
+
+            <label for="manual-rate">Colones por dólar</label>
+
+            <input
+              type="text"
+              id="manual-rate"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="443,07"
+            >
+
+          </div>
+
+          <div class="field-row">
+
+            <button type="submit" class="btn btn-primary">
+              Usar esta tasa
+            </button>
+
+            <button
+              type="button"
+              class="btn btn-ghost"
+              id="btn-clear-manual"
+              data-action="clear-manual-rate"
+              hidden
+            >
+              Volver a automática
+            </button>
+
+          </div>
+
+        </form>
+
       </section>
+
+      <!-- =====================================================
+           SUSCRIPCIONES
+           ===================================================== -->
+
+      <section
+        id="view-subscriptions"
+        class="view"
+        aria-label="Suscripciones"
+        hidden
+      >
+
+        <article class="hero liquid-glass">
+
+          <p class="label">Total mensual estimado</p>
+
+          <p class="hero-salary" id="subs-total-crc">
+            ₡0
+          </p>
+
+          <p class="hero-salary-usd" id="subs-total-usd">
+            ≈ $0.00 USD
+          </p>
+
+          <p class="hero-meta">
+            <span id="subs-count">0</span>
+            activas ·
+            <span id="subs-next-label">—</span>
+          </p>
+
+        </article>
+
+        <div class="section-head">
+
+          <h2 id="subscriptions-title">Mis suscripciones</h2>
+
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            id="btn-new-sub"
+            data-action="open-sub"
+          >
+            + Nueva
+          </button>
+
+        </div>
+
+        <ul
+          class="rows liquid-glass"
+          id="subs-list"
+          aria-labelledby="subscriptions-title"
+        ></ul>
+
+        <div class="section-head">
+          <h2>Agregar del catálogo</h2>
+        </div>
+
+        <div class="cat-grid" id="subs-catalog-grid"></div>
+
+      </section>
+
     </main>
+
   </div>
 
-  <!-- DOCK INFERIOR FLOTANTE -->
-  <nav class="dock liquid-glass heavy" id="dock" aria-label="Navegación principal">
-    <button type="button" class="dock-item active" data-action="nav" data-view="dashboard" aria-current="page">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/></svg>
+  <!-- =========================================================
+       NAVEGACIÓN INFERIOR
+       ========================================================= -->
+
+  <nav
+    class="dock liquid-glass heavy"
+    id="dock"
+    aria-label="Navegación principal"
+  >
+
+    <button
+      type="button"
+      class="dock-item active"
+      data-action="nav"
+      data-view="dashboard"
+      aria-current="page"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 11.5 12 4l9 7.5"/>
+        <path d="M5.5 10v9.5h13V10"/>
+      </svg>
+
       <span>Inicio</span>
     </button>
-    <button type="button" class="dock-item" data-action="nav" data-view="savings">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 16.5V8M8.5 11.5 12 8l3.5 3.5"/></svg>
+
+    <button
+      type="button"
+      class="dock-item"
+      data-action="nav"
+      data-view="savings"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5"/>
+        <path d="M12 16.5V8M8.5 11.5 12 8l3.5 3.5"/>
+      </svg>
+
       <span>Ahorro</span>
     </button>
-    <button type="button" class="dock-item" data-action="nav" data-view="currency">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18"/><path d="M16.5 7.5c-.8-1.2-2.4-2-4.5-2-2.6 0-4.5 1.3-4.5 3.2 0 4.4 9.5 2.3 9.5 6.6 0 2-2 3.2-5 3.2-2.3 0-4-.9-5-2.3"/></svg>
+
+    <button
+      type="button"
+      class="dock-item"
+      data-action="nav"
+      data-view="currency"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3v18"/>
+        <path d="M16.5 7.5c-.8-1.2-2.4-2-4.5-2-2.6 0-4.5 1.3-4.5 3.2 0 4.4 9.5 2.3 9.5 6.6 0 2-2 3.2-5 3.2-2.3 0-4-.9-5-2.3"/>
+      </svg>
+
       <span>USD</span>
     </button>
-    <button type="button" class="dock-item" data-action="nav" data-view="subscriptions">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></svg>
+
+    <button
+      type="button"
+      class="dock-item"
+      data-action="nav"
+      data-view="subscriptions"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2"/>
+        <path d="M3 10h18M7 15h4"/>
+      </svg>
+
       <span>Suscrip.</span>
     </button>
-    <button type="button" class="dock-add" id="btn-add-expense" data-action="open-expense" aria-label="Agregar gasto">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+
+    <button
+      type="button"
+      class="dock-add"
+      id="btn-add-expense"
+      data-action="open-expense"
+      aria-label="Agregar gasto"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
     </button>
+
   </nav>
 
-  <!-- SHEET: NUEVO GASTO -->
-  <div class="sheet-overlay" id="modal-expense" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="expense-title" aria-hidden="true">
+  <!-- =========================================================
+       MODAL: NUEVO GASTO
+       ========================================================= -->
+
+  <div
+    class="sheet-overlay"
+    id="modal-expense"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="expense-title"
+    aria-hidden="true"
+  >
+
     <div class="sheet liquid-glass heavy">
+
       <div class="sheet-handle" aria-hidden="true"></div>
+
       <div class="sheet-head">
+
         <h2 id="expense-title">Nuevo gasto</h2>
-        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="close-modal"
+          aria-label="Cerrar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
         </button>
+
       </div>
+
       <form id="form-expense" novalidate>
+
         <div class="amount-block">
-          <div class="segmented" id="seg-currency" role="group" aria-label="Moneda del gasto">
-            <button type="button" class="seg-btn active" data-action="set-currency" data-cur="CRC">₡ CRC</button>
-            <button type="button" class="seg-btn" data-action="set-currency" data-cur="USD">$ USD</button>
+
+          <div
+            class="segmented"
+            id="seg-currency"
+            role="group"
+            aria-label="Moneda del gasto"
+          >
+
+            <button
+              type="button"
+              class="seg-btn active"
+              data-action="set-currency"
+              data-cur="CRC"
+            >
+              ₡ CRC
+            </button>
+
+            <button
+              type="button"
+              class="seg-btn"
+              data-action="set-currency"
+              data-cur="USD"
+            >
+              $ USD
+            </button>
+
           </div>
-          <input type="text" class="amount-input" id="expense-amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Monto del gasto">
-          <p class="conv-result" id="expense-conv" aria-live="polite"></p>
+
+          <input
+            type="text"
+            class="amount-input"
+            id="expense-amount"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="0"
+            aria-label="Monto del gasto"
+          >
+
+          <p
+            class="conv-result"
+            id="expense-conv"
+            aria-live="polite"
+          ></p>
+
         </div>
 
         <p class="label">Categoría</p>
+
         <div class="cat-grid" id="expense-categories"></div>
 
         <div class="form-grid">
+
           <div class="field">
+
             <label for="expense-desc">Descripción (opcional)</label>
-            <input type="text" id="expense-desc" maxlength="80" autocomplete="off" placeholder="Ej. Almuerzo, Uber, ICE">
+
+            <input
+              type="text"
+              id="expense-desc"
+              maxlength="80"
+              autocomplete="off"
+              placeholder="Ej. Almuerzo, Uber, ICE"
+            >
+
           </div>
+
           <div class="field-row">
+
             <div class="field">
+
               <label for="expense-bank">Pagado con</label>
+
               <select id="expense-bank"></select>
+
             </div>
+
             <div class="field">
+
               <label for="expense-date">Fecha</label>
+
               <input type="date" id="expense-date">
+
             </div>
+
           </div>
+
         </div>
 
-        <p class="preview" id="expense-preview" aria-live="polite"></p>
-        <p class="form-error" id="expense-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block">Guardar gasto</button>
+        <p
+          class="preview"
+          id="expense-preview"
+          aria-live="polite"
+        ></p>
+
+        <p
+          class="form-error"
+          id="expense-error"
+          role="alert"
+          hidden
+        ></p>
+
+        <button type="submit" class="btn btn-primary btn-block">
+          Guardar gasto
+        </button>
+
       </form>
+
     </div>
+
   </div>
 
-  <!-- SHEET: CATEGORÍA -->
-  <div class="sheet-overlay" id="modal-category" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="category-title" aria-hidden="true">
+  <!-- =========================================================
+       MODAL: CATEGORÍA
+       ========================================================= -->
+
+  <div
+    class="sheet-overlay"
+    id="modal-category"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="category-title"
+    aria-hidden="true"
+  >
+
     <div class="sheet liquid-glass heavy">
+
       <div class="sheet-handle" aria-hidden="true"></div>
+
       <div class="sheet-head">
+
         <h2 id="category-title">Nueva categoría</h2>
-        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="close-modal"
+          aria-label="Cerrar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
         </button>
+
       </div>
+
       <form id="form-category" class="form-grid" novalidate>
+
         <div class="field-row">
+
           <div class="field field-icon">
+
             <label for="cat-icon">Ícono</label>
-            <input type="text" id="cat-icon" maxlength="4" autocomplete="off" placeholder="🏷" value="🏷">
+
+            <input
+              type="text"
+              id="cat-icon"
+              maxlength="4"
+              autocomplete="off"
+              placeholder="🏷"
+              value="🏷"
+            >
+
           </div>
+
           <div class="field">
+
             <label for="cat-name">Nombre</label>
-            <input type="text" id="cat-name" maxlength="40" autocomplete="off" placeholder="Ej. Salud">
+
+            <input
+              type="text"
+              id="cat-name"
+              maxlength="40"
+              autocomplete="off"
+              placeholder="Ej. Salud"
+            >
+
           </div>
+
         </div>
+
         <div class="field">
+
           <label for="cat-budget">Presupuesto del mes (₡)</label>
-          <input type="text" id="cat-budget" inputmode="decimal" autocomplete="off" placeholder="50000">
+
+          <input
+            type="text"
+            id="cat-budget"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="50000"
+          >
+
           <p class="hint" id="cat-budget-hint"></p>
+
         </div>
-        <p class="form-error" id="category-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block">Guardar categoría</button>
-        <button type="button" class="btn btn-danger btn-block" id="btn-delete-category" data-action="delete-category" hidden>Eliminar categoría</button>
+
+        <p
+          class="form-error"
+          id="category-error"
+          role="alert"
+          hidden
+        ></p>
+
+        <button type="submit" class="btn btn-primary btn-block">
+          Guardar categoría
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-danger btn-block"
+          id="btn-delete-category"
+          data-action="delete-category"
+          hidden
+        >
+          Eliminar categoría
+        </button>
+
       </form>
+
     </div>
+
   </div>
 
-  <!-- SHEET: CUENTA -->
-  <div class="sheet-overlay" id="modal-account" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-hidden="true">
+  <!-- =========================================================
+       MODAL: CUENTA
+       ========================================================= -->
+
+  <div
+    class="sheet-overlay"
+    id="modal-account"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="account-title"
+    aria-hidden="true"
+  >
+
     <div class="sheet liquid-glass heavy">
+
       <div class="sheet-handle" aria-hidden="true"></div>
+
       <div class="sheet-head">
+
         <h2 id="account-title">Nueva cuenta</h2>
-        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="close-modal"
+          aria-label="Cerrar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
         </button>
+
       </div>
+
       <form id="form-account" class="form-grid" novalidate>
+
         <div class="field">
+
           <label for="acc-name">Nombre</label>
-          <input type="text" id="acc-name" maxlength="40" autocomplete="off" placeholder="Ej. BAC débito, Sinpe, Billetera">
+
+          <input
+            type="text"
+            id="acc-name"
+            maxlength="40"
+            autocomplete="off"
+            placeholder="Ej. BAC débito, Sinpe, Billetera"
+          >
+
         </div>
+
         <div class="field-row">
+
           <div class="field">
+
             <label for="acc-kind">Tipo</label>
+
             <select id="acc-kind">
               <option value="bank">Cuenta bancaria</option>
               <option value="card">Tarjeta</option>
@@ -396,184 +1283,549 @@
               <option value="cash">Efectivo</option>
               <option value="other">Otra</option>
             </select>
+
           </div>
-                    <div class="field">
+
+          <div class="field">
+
             <label for="acc-bank">Banco (opcional)</label>
-            <select id="acc-bank"><option value="">Ninguno</option></select>
+
+            <select id="acc-bank">
+              <option value="">Ninguno</option>
+            </select>
+
           </div>
+
         </div>
+
         <div class="field">
+
           <label for="acc-balance">Saldo inicial (₡)</label>
-          <input type="text" id="acc-balance" inputmode="decimal" autocomplete="off" placeholder="0">
+
+          <input
+            type="text"
+            id="acc-balance"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="0"
+          >
+
         </div>
-        <p class="form-error" id="account-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block">Guardar cuenta</button>
-        <button type="button" class="btn btn-danger btn-block" id="btn-delete-account-item" data-action="delete-account-item" hidden>Eliminar cuenta</button>
+
+        <p
+          class="form-error"
+          id="account-error"
+          role="alert"
+          hidden
+        ></p>
+
+        <button type="submit" class="btn btn-primary btn-block">
+          Guardar cuenta
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-danger btn-block"
+          id="btn-delete-account-item"
+          data-action="delete-account-item"
+          hidden
+        >
+          Eliminar cuenta
+        </button>
+
       </form>
+
     </div>
+
   </div>
 
-  <!-- SHEET: SUSCRIPCIÓN -->
-  <div class="sheet-overlay" id="modal-sub" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="sub-title" aria-hidden="true">
+  <!-- =========================================================
+       MODAL: SUSCRIPCIÓN
+       ========================================================= -->
+
+  <div
+    class="sheet-overlay"
+    id="modal-sub"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="sub-title"
+    aria-hidden="true"
+  >
+
     <div class="sheet liquid-glass heavy">
+
       <div class="sheet-handle" aria-hidden="true"></div>
+
       <div class="sheet-head">
+
         <h2 id="sub-title">Nueva suscripción</h2>
-        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="close-modal"
+          aria-label="Cerrar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
         </button>
+
       </div>
+
       <form id="form-sub" class="form-grid" novalidate>
+
         <div class="field-row">
+
           <div class="field field-icon">
+
             <label for="sub-icon">Ícono</label>
-            <input type="text" id="sub-icon" maxlength="4" autocomplete="off" value="📦">
+
+            <input
+              type="text"
+              id="sub-icon"
+              maxlength="4"
+              autocomplete="off"
+              value="📦"
+            >
+
           </div>
+
           <div class="field">
+
             <label for="sub-name">Nombre</label>
-            <input type="text" id="sub-name" maxlength="40" autocomplete="off" placeholder="Ej. Netflix">
+
+            <input
+              type="text"
+              id="sub-name"
+              maxlength="40"
+              autocomplete="off"
+              placeholder="Ej. Netflix"
+            >
+
           </div>
+
         </div>
+
         <div class="field-row">
+
           <div class="field">
+
             <label for="sub-amount">Monto</label>
-            <input type="text" id="sub-amount" inputmode="decimal" autocomplete="off" placeholder="9.99">
+
+            <input
+              type="text"
+              id="sub-amount"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="9.99"
+            >
+
           </div>
+
           <div class="field">
+
             <label for="sub-currency">Moneda</label>
+
             <select id="sub-currency">
               <option value="USD">$ USD</option>
               <option value="CRC">₡ CRC</option>
             </select>
+
           </div>
+
         </div>
+
         <div class="field-row">
+
           <div class="field">
+
             <label for="sub-cycle">Ciclo de cobro</label>
+
             <select id="sub-cycle">
               <option value="monthly">Mensual</option>
               <option value="yearly">Anual</option>
               <option value="quarterly">Trimestral</option>
               <option value="weekly">Semanal</option>
             </select>
+
           </div>
+
           <div class="field">
+
             <label for="sub-next-date">Próximo cobro</label>
-            <input type="date" id="sub-next-date">
+
+            <input
+              type="date"
+              id="sub-next-date"
+            >
+
           </div>
+
         </div>
+
         <div class="field-row">
+
           <div class="field">
+
             <label for="sub-bank">Método de pago</label>
+
             <select id="sub-bank"></select>
+
           </div>
+
           <div class="field">
+
             <label for="sub-remind">Avisar días antes</label>
-            <input type="number" id="sub-remind" min="0" max="30" value="1">
+
+            <input
+              type="number"
+              id="sub-remind"
+              min="0"
+              max="30"
+              value="1"
+            >
+
           </div>
+
         </div>
-        <p class="form-error" id="sub-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block">Guardar suscripción</button>
-        <button type="button" class="btn btn-danger btn-block" id="btn-delete-sub" data-action="delete-sub" hidden>Eliminar suscripción</button>
+
+        <p
+          class="form-error"
+          id="sub-error"
+          role="alert"
+          hidden
+        ></p>
+
+        <button type="submit" class="btn btn-primary btn-block">
+          Guardar suscripción
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-danger btn-block"
+          id="btn-delete-sub"
+          data-action="delete-sub"
+          hidden
+        >
+          Eliminar suscripción
+        </button>
+
       </form>
+
     </div>
+
   </div>
 
-  <!-- SHEET: AJUSTES -->
-  <div class="sheet-overlay" id="modal-settings" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true">
+  <!-- =========================================================
+       MODAL: AJUSTES
+       ========================================================= -->
+
+  <div
+    class="sheet-overlay"
+    id="modal-settings"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="settings-title"
+    aria-hidden="true"
+  >
+
     <div class="sheet liquid-glass heavy">
+
       <div class="sheet-handle" aria-hidden="true"></div>
+
       <div class="sheet-head">
+
         <h2 id="settings-title">Ajustes</h2>
-        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="close-modal"
+          aria-label="Cerrar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
         </button>
+
       </div>
+
       <form id="form-settings" class="form-grid" novalidate>
+
         <div class="field">
+
           <label for="set-name">Tu nombre (opcional)</label>
-          <input type="text" id="set-name" maxlength="30" autocomplete="off" placeholder="Ej. María">
+
+          <input
+            type="text"
+            id="set-name"
+            maxlength="30"
+            autocomplete="off"
+            placeholder="Ej. María"
+          >
+
         </div>
+
         <div class="field">
+
           <label for="set-salary">Salario por periodo (₡)</label>
-          <input type="text" id="set-salary" inputmode="decimal" autocomplete="off" placeholder="1100000">
+
+          <input
+            type="text"
+            id="set-salary"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="1100000"
+          >
+
         </div>
+
         <div class="field-row">
+
           <div class="field">
+
             <label for="set-frequency">Frecuencia de pago</label>
+
             <select id="set-frequency">
               <option value="monthly">Mensual</option>
               <option value="biweekly">Quincenal</option>
             </select>
+
           </div>
+
           <div class="field">
+
             <label for="set-bank">Banco principal</label>
+
             <select id="set-bank"></select>
+
           </div>
+
         </div>
-        <p class="form-error" id="settings-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary btn-block">Guardar ajustes</button>
+
+        <p
+          class="form-error"
+          id="settings-error"
+          role="alert"
+          hidden
+        ></p>
+
+        <button type="submit" class="btn btn-primary btn-block">
+          Guardar ajustes
+        </button>
+
       </form>
 
       <p class="label settings-label">Notificaciones</p>
+
       <div class="card-inline">
+
         <label class="row">
-          <span class="row-main"><span class="row-title">Avisos de suscripciones</span><span class="row-sub">Recordatorio antes de cada cobro</span></span>
+
+          <span class="row-main">
+            <span class="row-title">Avisos de suscripciones</span>
+            <span class="row-sub">Recordatorio antes de cada cobro</span>
+          </span>
+
           <input type="checkbox" id="toggle-notify-subs" checked>
+
         </label>
+
         <label class="row">
-          <span class="row-main"><span class="row-title">Alertas de presupuesto</span><span class="row-sub">Aviso al llegar al 80% y al 100%</span></span>
+
+          <span class="row-main">
+            <span class="row-title">Alertas de presupuesto</span>
+            <span class="row-sub">Aviso al llegar al 80% y al 100%</span>
+          </span>
+
           <input type="checkbox" id="toggle-notify-budget" checked>
+
         </label>
+
       </div>
 
       <p class="label settings-label">Privacidad</p>
+
       <div class="card-inline">
+
         <label class="row">
-          <span class="row-main"><span class="row-title">Ocultar montos</span><span class="row-sub">Difumina los números en pantalla. Se aplica al guardar.</span></span>
+
+          <span class="row-main">
+            <span class="row-title">Ocultar montos</span>
+            <span class="row-sub">
+              Difumina los números en pantalla. Se aplica al guardar.
+            </span>
+          </span>
+
           <input type="checkbox" id="toggle-privacy">
+
         </label>
+
       </div>
 
       <div class="section-head settings-label">
-        <p class="label">Mis cuentas</p>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="open-account">+ Nueva</button>
+
+        <p class="label" id="accounts-title">Mis cuentas</p>
+
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          data-action="open-account"
+        >
+          + Nueva
+        </button>
+
       </div>
-      <ul class="rows liquid-glass" id="account-list" aria-labelledby="accounts-title"></ul>
+
+      <ul
+        class="rows liquid-glass"
+        id="account-list"
+        aria-labelledby="accounts-title"
+      ></ul>
 
       <p class="label settings-label">Tus datos</p>
+
       <div class="settings-actions">
-        <button type="button" class="btn btn-ghost" data-action="export-csv">Exportar CSV</button>
-        <button type="button" class="btn btn-ghost" data-action="export-json">Exportar JSON</button>
-        <button type="button" class="btn btn-ghost" data-action="import-json">Importar JSON</button>
-        <input type="file" id="import-file" accept="application/json,.json" hidden>
+
+        <button type="button" class="btn btn-ghost" data-action="export-csv">
+          Exportar CSV
+        </button>
+
+        <button type="button" class="btn btn-ghost" data-action="export-json">
+          Exportar JSON
+        </button>
+
+        <button type="button" class="btn btn-ghost" data-action="import-json">
+          Importar JSON
+        </button>
+
+        <input
+          type="file"
+          id="import-file"
+          accept="application/json,.json"
+          hidden
+        >
+
       </div>
 
       <p class="label settings-label">Cuenta en la nube</p>
+
       <div class="card-inline">
-        <p class="hint" id="settings-account-email">No has iniciado sesión.</p>
-        <button type="button" class="btn btn-ghost btn-block" id="btn-logout" data-action="logout" hidden>Cerrar sesión</button>
-        <button type="button" class="btn btn-primary btn-block" id="btn-open-auth" data-action="open-auth">Iniciar sesión / Crear cuenta</button>
+
+        <p class="hint" id="settings-account-email">
+          No has iniciado sesión.
+        </p>
+
+        <button
+          type="button"
+          class="btn btn-ghost btn-block"
+          id="btn-logout"
+          data-action="logout"
+          hidden
+        >
+          Cerrar sesión
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-primary btn-block"
+          id="btn-open-auth"
+          data-action="open-auth"
+        >
+          Iniciar sesión / Crear cuenta
+        </button>
+
       </div>
 
       <p class="label settings-label">Zona de riesgo</p>
-      <button type="button" class="btn btn-danger btn-block" id="btn-reset" data-action="reset-arm">Reiniciar datos locales</button>
+
+      <button
+        type="button"
+        class="btn btn-danger btn-block"
+        id="btn-reset"
+        data-action="reset-arm"
+      >
+        Reiniciar datos locales
+      </button>
+
       <div class="reset-panel" id="reset-panel" hidden>
-        <p class="hint">Esto borra todo en este dispositivo. Escribe <strong>BORRAR</strong> para confirmar.</p>
-        <input type="text" id="reset-input" autocomplete="off" autocapitalize="characters" placeholder="BORRAR" aria-label="Escribe BORRAR para confirmar">
+
+        <p class="hint">
+          Esto borra todo en este dispositivo.
+          Escribe <strong>BORRAR</strong> para confirmar.
+        </p>
+
+        <input
+          type="text"
+          id="reset-input"
+          autocomplete="off"
+          autocapitalize="characters"
+          placeholder="BORRAR"
+          aria-label="Escribe BORRAR para confirmar"
+        >
+
         <div class="field-row">
-          <button type="button" class="btn btn-ghost" data-action="reset-cancel">Cancelar</button>
-          <button type="button" class="btn btn-danger" id="btn-reset-confirm" data-action="reset-confirm" disabled>Borrar todo</button>
+
+          <button
+            type="button"
+            class="btn btn-ghost"
+            data-action="reset-cancel"
+          >
+            Cancelar
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="btn-reset-confirm"
+            data-action="reset-confirm"
+            disabled
+          >
+            Borrar todo
+          </button>
+
         </div>
+
       </div>
-      <button type="button" class="btn btn-danger btn-block" id="btn-delete-account" data-action="delete-account" hidden>Eliminar mi cuenta en la nube</button>
+
+      <button
+        type="button"
+        class="btn btn-danger btn-block"
+        id="btn-delete-account"
+        data-action="delete-account"
+        hidden
+      >
+        Eliminar mi cuenta en la nube
+      </button>
+
     </div>
+
   </div>
 
-  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <!-- =========================================================
+       NOTIFICACIONES
+       ========================================================= -->
 
-  <noscript><p>Colón necesita JavaScript para funcionar.</p></noscript>
+  <div
+    class="toast-container"
+    id="toast-container"
+    aria-live="polite"
+    aria-atomic="true"
+  ></div>
+
+  <noscript>
+    <p>COLÓN necesita JavaScript para funcionar.</p>
+  </noscript>
+
+  <!-- =========================================================
+       SCRIPTS
+       ========================================================= -->
+
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script defer src="/app.js"></script>
+
 </body>
 </html>
