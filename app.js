@@ -1574,12 +1574,16 @@
     let serverErr = null;
     if (sb) {
       try {
-        // #16, #18 Invalidar sesión en el servidor (global cierra otros dispositivos)
+        // No borrar el estado local si el servidor no confirmó el cierre.
         const { error } = await sb.auth.signOut({ scope: 'global' });
         if (error) serverErr = error;
       } catch (e) {
         serverErr = e;
       }
+    }
+    if (serverErr) {
+      toast('No se pudo cerrar la sesión en el servidor. Tus datos locales se conservaron.', { type: 'warn', duration: 6000 });
+      return;
     }
     currentUser = null;
     // #17 y #64 Borrar SIEMPRE datos locales, cachés privadas y suscripción push
@@ -1587,11 +1591,7 @@
     updateAccountUI();
     closeModal();
     showAuthScreen(true);
-    if (serverErr) {
-      toast('Datos locales borrados. No se pudo confirmar el cierre en el servidor.', { type: 'warn', duration: 5500 });
-    } else {
-      toast('Sesión cerrada y datos del dispositivo limpiados.', { type: 'success' });
-    }
+    toast('Sesión cerrada y datos del dispositivo limpiados.', { type: 'success' });
   }
 
   async function handleDeleteAccount() {
@@ -1655,6 +1655,13 @@
         sb.from('accounts').select('*').eq('user_id', uidUser).eq('archived', false).order('sort_order', { ascending: true }),
         sb.from('budgets_monthly').select('category_id, month, budget_crc').eq('user_id', uidUser)
       ]);
+
+      // Una respuesta fallida no debe convertirse en listas vacías ni sobrescribir
+      // el estado local con una sincronización incompleta.
+      const failedQuery = [profRes, catRes, expRes, depRes, catalogRes, subsRes, accRes, budRes]
+        .find((result) => result && result.error);
+      if (failedQuery) throw failedQuery.error;
+      if (!currentUser || currentUser.id !== uidUser) return;
 
       if (profRes.data) {
         const p = profRes.data;
@@ -2828,7 +2835,8 @@
 
     if (sb) {
       try {
-        const { data } = await sb.auth.getSession();
+        const { data, error } = await sb.auth.getSession();
+        if (error) throw error;
         // #20 Limpiar cualquier token residual en la URL tras leer la sesión
         sanitizeUrlTokens();
         if (data && data.session && data.session.user) {
@@ -2850,9 +2858,13 @@
           }
         });
       } catch (e) {
+        // No presentar una sesión como válida cuando getSession falló.
+        currentUser = null;
         sanitizeUrlTokens();
         updateAccountUI();
-        showAuthScreen(false);
+        const isGuest = localStorage.getItem(GUEST_MODE_KEY) === '1';
+        showAuthScreen(!isGuest);
+        toast('No se pudo comprobar tu sesión en la nube. Puedes reintentar o continuar en modo local.', { type: 'warn', duration: 6000 });
       }
     } else {
       sanitizeUrlTokens();
