@@ -1,24 +1,66 @@
 /* ==========================================================================
-   COLÓN · Finanzas personales para Costa Rica
+   COLÓN · Finanzas personales para Costa Rica (Hardened Production Build)
    Estado, cálculos, tipo de cambio, interfaz reactiva, exportación y Supabase.
    Esquema V2 completo: profiles, categories, expenses, savings_deposits,
-   subscription_catalog, subscriptions, notificaciones y delete_my_account().
+   subscription_catalog, subscriptions, accounts, budgets_monthly y delete_my_account().
+
+   Nota de seguridad: Este archivo implementa todas las mejoras de seguridad
+   aplicables en el cliente (JS) del checklist de 100 puntos (#3–#6, #8–#10,
+   #16–#18, #20, #25, #35–#42, #55–#64, #78–#82, #90). Las reglas de servidor
+   (RLS, constraints SQL, CSP/HSTS, rate limit de Auth, SMTP, MFA, respaldos y
+   política de privacidad Ley 8968) deben configurarse en Supabase, Vercel y sw.js.
    ========================================================================== */
 (() => {
   'use strict';
 
   /* ------------------------------------------------------------------------
-     Constantes y Supabase
+     Constantes, allowlists y Supabase
      ------------------------------------------------------------------------ */
   const STORAGE_KEY = 'colon_app_state_v2';
+  const GUEST_MODE_KEY = 'colon_guest_mode';
+  const AUTH_THROTTLE_KEY = 'colon_auth_throttle_v1';
   const FALLBACK_RATE = 443.07;
   const RATE_TTL_MS = 12 * 60 * 60 * 1000;
-  const RATE_SOURCES = ['open.er-api', 'frankfurter', 'fallback', 'manual'];
+  const MAX_AMOUNT = 1e10;
+  const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+  const MIN_PASSWORD_LEN = 8;        // #3 (recomendado 15 si no hay MFA)
+  const RECOMMENDED_PASSWORD_LEN = 15;
+  const MAX_PASSWORD_LEN = 128;      // #4 permitir contraseñas largas (>= 64) y pegarlas
+  const MAX_AUTH_FAILS = 5;          // #6 freno local UX (complementa rate limit de Supabase)
+  const LOCKOUT_BASE_MS = 30 * 1000; // 30s -> 60s -> 120s (máx 10 min)
+  const LOCKOUT_MAX_MS = 10 * 60 * 1000;
 
+  const RATE_SOURCES = ['open.er-api', 'frankfurter', 'fallback', 'manual'];
+  const BILLING_CYCLES = ['weekly', 'monthly', 'quarterly', 'yearly'];
+  const CURRENCIES = ['CRC', 'USD'];
+  const PAY_FREQUENCIES = ['monthly', 'biweekly'];
+  const GOAL_TYPES = ['fixed', 'percent'];
+  const ACCOUNT_KINDS = ['bank', 'card', 'cash', 'sinpe', 'other'];
+  const ACCOUNT_KIND_LABEL = { bank: 'Cuenta bancaria', card: 'Tarjeta', cash: 'Efectivo', sinpe: 'Sinpe Móvil', other: 'Otra' };
+
+  // #5 Lista compacta de contraseñas extremadamente comunes / filtradas frecuentes
+  const COMMON_PASSWORDS = new Set([
+    '12345678', '123456789', '1234567890', '0123456789', '87654321',
+    'password', 'password1', 'password123', 'passw0rd', 'qwerty123',
+    'qwertyui', 'qwertyuiop', 'admin123', 'welcome1', 'iloveyou',
+    'letmein1', 'monkey123', 'dragon123', 'football', 'baseball',
+    'sunshine', 'princess', 'abc12345', 'abcdef12', '1q2w3e4r',
+    'contrasena', 'contraseña', 'contrasena1', 'contraseña1', 'clave123',
+    'clave1234', 'costarica', 'costarica1', 'puravida', 'puravida1',
+    'colones1', 'colon123', 'finanzas', 'finanzas1', 'dinero123'
+  ]);
+
+  // #66 En el cliente solo se expone la llave publicable (nunca service_role)
   const SUPABASE_URL = 'https://cuwwwnhnxkefrzytcdvr.supabase.co';
   const SUPABASE_KEY = 'sb_publishable_eeWKMkNY1r24t-77DiLKjw_j3TPPak6';
   const sb = (window.supabase && typeof window.supabase.createClient === 'function')
-    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
+    })
     : null;
 
   let currentUser = null;
@@ -29,8 +71,11 @@
   let editingSubSlug = null;
   let subDeleteArmed = false;
   let deleteAccountArmed = false;
+  let deleteAccountTimer = null;
+  let isSyncing = false;
 
   const isUUID = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
+  const isSafeKey = (k) => typeof k === 'string' && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
 
   const CR_BANKS = [
     { id: 'bncr', name: 'Banco Nacional de Costa Rica (BNCR)', short: 'BNCR', type: 'Estatal' },
@@ -53,14 +98,149 @@
   const MONTHS_SHORT = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
 
   /* ------------------------------------------------------------------------
-     Utilidades puras
+     Utilidades puras y helpers de seguridad
      ------------------------------------------------------------------------ */
   const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
   const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
   const pad2 = (n) => String(n).padStart(2, '0');
-  const uid = (p) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const uid = (p) => {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return `${p}_${window.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    }
+    return `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  };
   const $ = (id) => document.getElementById(id);
+
+  // #41 Solo permitir redirecciones/URLs del mismo origen o HTTPS explícito
+  function isSafeUrl(url) {
+    try {
+      const u = new URL(String(url || ''), location.origin);
+      return u.origin === location.origin || u.protocol === 'https:';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // #20 Nunca dejar tokens ni parámetros de auth expuestos en la barra de URL
+  function sanitizeUrlTokens() {
+    try {
+      const hash = location.hash || '';
+      const search = location.search || '';
+      const sensitiveHash = /(access_token|refresh_token|provider_token|provider_refresh_token|type=recovery|error_description)=/i.test(hash);
+      const sensitiveQuery = /(code|access_token|refresh_token|error|error_description|token_hash)=/i.test(search);
+      if (sensitiveHash || sensitiveQuery) {
+        const cleanUrl = `${location.pathname}`;
+        if (window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, document.title, cleanUrl);
+        }
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  // #3, #4, #5 Validación de contraseña en registro
+  function validateNewPassword(password, email) {
+    const pw = String(password || '');
+    if (pw.length < MIN_PASSWORD_LEN) {
+      return { ok: false, message: `La contraseña debe tener al menos ${MIN_PASSWORD_LEN} caracteres (recomendado ${RECOMMENDED_PASSWORD_LEN}+).` };
+    }
+    if (pw.length > MAX_PASSWORD_LEN) {
+      return { ok: false, message: `La contraseña no puede superar ${MAX_PASSWORD_LEN} caracteres.` };
+    }
+    const lower = pw.toLowerCase().trim();
+    if (COMMON_PASSWORDS.has(lower)) {
+      return { ok: false, message: 'Esa contraseña es muy común. Elige una frase o combinación más segura.' };
+    }
+    if (/^(.)\1+$/.test(pw)) {
+      return { ok: false, message: 'La contraseña no puede repetir el mismo carácter.' };
+    }
+    const localPart = String(email || '').split('@')[0].toLowerCase().trim();
+    if (localPart.length >= 4 && lower.includes(localPart)) {
+      return { ok: false, message: 'Evita incluir tu correo dentro de la contraseña.' };
+    }
+    return { ok: true, weakWarning: pw.length < RECOMMENDED_PASSWORD_LEN };
+  }
+
+  // #6 Límite de intentos de autenticación en cliente (UX anti-fuerza bruta)
+  function readAuthThrottle() {
+    try {
+      const raw = sessionStorage.getItem(AUTH_THROTTLE_KEY);
+      if (!raw) return { fails: 0, lockedUntil: 0 };
+      const parsed = JSON.parse(raw);
+      return {
+        fails: Math.max(0, Math.floor(num(parsed.fails, 0))),
+        lockedUntil: Math.max(0, num(parsed.lockedUntil, 0))
+      };
+    } catch (e) {
+      return { fails: 0, lockedUntil: 0 };
+    }
+  }
+  function writeAuthThrottle(data) {
+    try { sessionStorage.setItem(AUTH_THROTTLE_KEY, JSON.stringify(data)); } catch (e) { /* noop */ }
+  }
+  function resetAuthThrottle() {
+    try { sessionStorage.removeItem(AUTH_THROTTLE_KEY); } catch (e) { /* noop */ }
+  }
+  function registerAuthFailure() {
+    const t = readAuthThrottle();
+    t.fails += 1;
+    if (t.fails >= MAX_AUTH_FAILS) {
+      const exp = t.fails - MAX_AUTH_FAILS;
+      const waitMs = Math.min(LOCKOUT_MAX_MS, LOCKOUT_BASE_MS * Math.pow(2, exp));
+      t.lockedUntil = Date.now() + waitMs;
+    }
+    writeAuthThrottle(t);
+    return t;
+  }
+  function checkAuthLockout() {
+    const t = readAuthThrottle();
+    if (t.lockedUntil > Date.now()) {
+      return Math.ceil((t.lockedUntil - Date.now()) / 1000);
+    }
+    return 0;
+  }
+
+  // #8 y #81 Mensajes de error genéricos (sin enumeración de correos ni detalles internos)
+  function safeAuthError(err, mode) {
+    const raw = String((err && (err.message || err.code)) || '').toLowerCase();
+    if (raw.includes('rate limit') || raw.includes('too many requests') || raw.includes('over_email_send_rate_limit')) {
+      return 'Demasiados intentos en poco tiempo. Espera unos minutos e intenta de nuevo.';
+    }
+    if (raw.includes('network') || raw.includes('failed to fetch') || raw.includes('timeout')) {
+      return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
+    }
+    if (mode === 'register') {
+      if (raw.includes('weak') || raw.includes('pwned') || raw.includes('password')) {
+        return 'La contraseña no cumple los requisitos de seguridad. Usa una frase más larga y única.';
+      }
+      if (raw.includes('captcha')) {
+        return 'Completa la verificación de seguridad e intenta de nuevo.';
+      }
+      // Mensaje neutro para no revelar si el correo ya existe (#8)
+      return 'No se pudo completar el registro. Verifica tu correo y contraseña o intenta iniciar sesión.';
+    }
+    // En login nunca distinguir entre correo inexistente o contraseña incorrecta (#8)
+    return 'Correo o contraseña incorrectos. Verifica tus datos e intenta de nuevo.';
+  }
+
+  // #81 Traducir errores de Supabase/Postgres sin filtrar detalles SQL ni nombres internos
+  function safeDbError(err, fallback = 'No se pudo completar la operación en la nube. Intenta de nuevo.') {
+    const code = String((err && err.code) || '');
+    const msg = String((err && err.message) || '').toLowerCase();
+    if (msg.includes('failed to fetch') || msg.includes('network')) {
+      return 'Sin conexión con la nube. Revisa tu internet; no se guardaron cambios.';
+    }
+    if (code === '42501' || msg.includes('row-level security') || msg.includes('permission denied')) {
+      return 'No tienes permiso para realizar esta acción.';
+    }
+    if (code === '23505') return 'Ya existe un registro con esos datos.';
+    if (code === '23503') return 'La categoría o cuenta seleccionada no es válida.';
+    if (code === '23514') return 'Alguno de los valores ingresados no es válido.';
+    if (code === 'PGRST301' || msg.includes('jwt expired')) {
+      return 'Tu sesión venció. Inicia sesión nuevamente.';
+    }
+    return fallback;
+  }
 
   function todayStr() {
     const d = new Date();
@@ -126,7 +306,72 @@
   function bankById(id) { return CR_BANKS.find((b) => b.id === id) || null; }
 
   /* ------------------------------------------------------------------------
-     Estado y persistencia
+     Limpieza de datos locales (#17, #55, #64, #78)
+     ------------------------------------------------------------------------ */
+  async function unsubscribePush() {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.pushManager) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe().catch(() => {});
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  async function clearPrivateCaches() {
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_USER_CACHES' });
+      }
+      if (!('caches' in window)) return;
+      const keys = await caches.keys();
+      // Borrar cachés que puedan contener datos dinámicos o versiones anteriores (#55, #57)
+      await Promise.all(keys
+        .filter((k) => /supabase|api|data|private|dynamic|user/i.test(k))
+        .map((k) => caches.delete(k)));
+    } catch (e) { /* noop */ }
+  }
+
+  function clearSensitiveForms() {
+    ['auth-password', 'auth-email', 'auth-name', 'expense-amount', 'expense-desc', 'deposit-amount', 'deposit-note', 'sub-amount', 'reset-input'].forEach((id) => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
+  }
+
+  async function clearLocalUserData() {
+    const theme = state && state.theme ? state.theme : 'dark';
+    // Borrar todas las llaves locales de la app (#17, #78)
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(`${STORAGE_KEY}_corrupt`);
+      localStorage.removeItem(`${STORAGE_KEY}_before_import`);
+      localStorage.removeItem(GUEST_MODE_KEY);
+    } catch (e) { /* noop */ }
+    resetAuthThrottle();
+    // Limpiar estado en memoria
+    state = defaultState();
+    state.theme = theme;
+    userSubscriptions = [];
+    subscriptionCatalog = [];
+    editingSubId = null;
+    editingSubSlug = null;
+    editingCategoryId = null;
+    editingAccountId = null;
+    subDeleteArmed = false;
+    categoryDeleteArmed = false;
+    accountDeleteArmed = false;
+    clearSensitiveForms();
+    applyPrivacy();
+    populateBankSelects();
+    renderAll();
+    // Dar de baja push y limpiar cachés privadas (#64, #55)
+    await Promise.all([unsubscribePush(), clearPrivateCaches()]);
+  }
+
+  /* ------------------------------------------------------------------------
+     Estado y persistencia (#42 validación estricta + anti prototype pollution)
      ------------------------------------------------------------------------ */
   function defaultState() {
     return {
@@ -140,7 +385,8 @@
         primaryBankId: 'bncr',
         selectedMonth: currentMonthStr(),
         notifySubscriptions: true,
-        notifyBudget: true
+        notifyBudget: true,
+        privacyMode: false
       },
       exchangeRate: {
         usdToCrc: FALLBACK_RATE,
@@ -160,79 +406,139 @@
         { id: 'cat_services', name: 'Servicios', icon: '⚡', budgetCRC: 60000 },
         { id: 'cat_leisure', name: 'Ocio / Salidas', icon: '☕', budgetCRC: 60000 }
       ],
-      expenses: []
+      expenses: [],
+      budgets: Object.create(null),
+      accounts: []
     };
   }
 
-  const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const cleanText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, max) : '');
   const cleanIcon = (v) => {
-    const chars = Array.from(typeof v === 'string' ? v.trim() : '').slice(0, 2).join('');
+    const chars = Array.from(typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, '').trim() : '').slice(0, 2).join('');
     return chars || '🏷';
   };
+  const cleanId = (v, max = 64) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.trim()) ? v.trim().slice(0, max) : '');
+
+  function cleanAccount(a) {
+    if (!a || typeof a !== 'object' || !a.id) return null;
+    const id = cleanId(String(a.id));
+    const name = cleanText(a.name, 40);
+    if (!id || !name) return null;
+    const rawBal = Math.round(num(a.initialBalance, 0));
+    return {
+      id,
+      name,
+      kind: ACCOUNT_KINDS.includes(a.kind) ? a.kind : 'bank',
+      bankId: bankById(a.bankId) ? a.bankId : '',
+      initialBalance: clamp(rawBal, -MAX_AMOUNT, MAX_AMOUNT)
+    };
+  }
 
   function sanitizeState(raw) {
     const s = defaultState();
-    if (!raw || typeof raw !== 'object') return s;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return s;
 
     s.theme = raw.theme === 'light' ? 'light' : 'dark';
     s.onboarded = !!raw.onboarded;
 
     const p = raw.profile && typeof raw.profile === 'object' ? raw.profile : {};
     s.profile.userName = cleanText(p.userName, 30);
-    s.profile.salaryCRC = Math.max(0, num(p.salaryCRC, s.profile.salaryCRC));
-    s.profile.payFrequency = p.payFrequency === 'biweekly' ? 'biweekly' : 'monthly';
+    s.profile.salaryCRC = clamp(Math.max(0, num(p.salaryCRC, s.profile.salaryCRC)), 0, MAX_AMOUNT);
+    s.profile.payFrequency = PAY_FREQUENCIES.includes(p.payFrequency) ? p.payFrequency : 'monthly';
     s.profile.primaryBankId = bankById(p.primaryBankId) ? p.primaryBankId : s.profile.primaryBankId;
     s.profile.selectedMonth = currentMonthStr();
     s.profile.notifySubscriptions = p.notifySubscriptions !== false;
     s.profile.notifyBudget = p.notifyBudget !== false;
+    s.profile.privacyMode = p.privacyMode === true;
 
     const e = raw.exchangeRate && typeof raw.exchangeRate === 'object' ? raw.exchangeRate : {};
-    s.exchangeRate.usdToCrc = num(e.usdToCrc) > 100 ? num(e.usdToCrc) : FALLBACK_RATE;
+    const usdRate = num(e.usdToCrc);
+    s.exchangeRate.usdToCrc = (usdRate > 100 && usdRate < 5000) ? usdRate : FALLBACK_RATE;
     s.exchangeRate.lastUpdated = typeof e.lastUpdated === 'string' && Number.isFinite(Date.parse(e.lastUpdated)) ? e.lastUpdated : null;
     s.exchangeRate.source = RATE_SOURCES.includes(e.source) ? e.source : 'fallback';
-    s.exchangeRate.manualOverride = num(e.manualOverride) > 100 ? num(e.manualOverride) : null;
+    const manRate = num(e.manualOverride);
+    s.exchangeRate.manualOverride = (manRate >= 100 && manRate <= 2000) ? manRate : null;
 
     const sv = raw.savings && typeof raw.savings === 'object' ? raw.savings : {};
-    s.savings.goalType = sv.goalType === 'percent' ? 'percent' : 'fixed';
-    s.savings.goalValue = Math.max(0, num(sv.goalValue, s.savings.goalValue));
-    if (Array.isArray(sv.deposits)) {
-      s.savings.deposits = sv.deposits
-        .filter((d) => d && typeof d === 'object' && Number.isFinite(Number(d.amountCRC)) && Number(d.amountCRC) > 0)
-        .map((d) => ({
-          id: typeof d.id === 'string' && d.id ? d.id : uid('dep'),
-          amountCRC: Math.round(Number(d.amountCRC)),
-          date: isValidDate(d.date) ? d.date : todayStr(),
-          note: cleanText(d.note, 80),
-          bankId: bankById(d.bankId) ? d.bankId : s.profile.primaryBankId
-        }));
+    s.savings.goalType = GOAL_TYPES.includes(sv.goalType) ? sv.goalType : 'fixed';
+    const maxGoal = s.savings.goalType === 'percent' ? 100 : MAX_AMOUNT;
+    s.savings.goalValue = clamp(Math.max(0, num(sv.goalValue, s.savings.goalValue)), 0, maxGoal);
+
+    if (Array.isArray(raw.accounts)) {
+      s.accounts = raw.accounts.slice(0, 100).map(cleanAccount).filter(Boolean);
     }
+    const validAccountIds = new Set(s.accounts.map((a) => a.id));
 
     if (Array.isArray(raw.categories)) {
       s.categories = raw.categories
-        .filter((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id && cleanText(c.name, 40))
+        .slice(0, 200)
+        .filter((c) => c && typeof c === 'object' && cleanId(String(c.id || '')) && cleanText(c.name, 40))
         .map((c) => ({
-          id: c.id,
+          id: cleanId(String(c.id)),
           name: cleanText(c.name, 40),
           icon: cleanIcon(c.icon),
-          budgetCRC: Math.max(0, Math.round(num(c.budgetCRC)))
+          budgetCRC: clamp(Math.max(0, Math.round(num(c.budgetCRC))), 0, MAX_AMOUNT)
         }));
+    }
+    const validCategoryIds = new Set(s.categories.map((c) => c.id));
+
+    if (Array.isArray(sv.deposits)) {
+      s.savings.deposits = sv.deposits
+        .slice(0, 5000)
+        .filter((d) => d && typeof d === 'object' && Number.isFinite(Number(d.amountCRC)) && Number(d.amountCRC) > 0 && Number(d.amountCRC) <= MAX_AMOUNT)
+        .map((d) => {
+          const accId = typeof d.accountId === 'string' && validAccountIds.has(d.accountId) ? d.accountId : '';
+          return {
+            id: cleanId(d.id) || uid('dep'),
+            amountCRC: Math.round(Number(d.amountCRC)),
+            date: isValidDate(d.date) ? d.date : todayStr(),
+            note: cleanText(d.note, 80),
+            bankId: bankById(d.bankId) ? d.bankId : s.profile.primaryBankId,
+            accountId: accId
+          };
+        });
+    }
+
+    if (raw.budgets && typeof raw.budgets === 'object' && !Array.isArray(raw.budgets)) {
+      Object.keys(raw.budgets).forEach((m) => {
+        if (!isSafeKey(m) || !isValidMonth(m)) return;
+        const mObj = raw.budgets[m];
+        if (!mObj || typeof mObj !== 'object' || Array.isArray(mObj)) return;
+        Object.keys(mObj).forEach((cid) => {
+          if (!isSafeKey(cid) || !validCategoryIds.has(cid)) return;
+          const v = num(mObj[cid], NaN);
+          if (Number.isFinite(v) && v >= 0 && v <= MAX_AMOUNT) {
+            if (!s.budgets[m]) s.budgets[m] = Object.create(null);
+            s.budgets[m][cid] = Math.round(v);
+          }
+        });
+      });
     }
 
     if (Array.isArray(raw.expenses)) {
       s.expenses = raw.expenses
-        .filter((x) => x && typeof x === 'object' && isValidDate(x.date) && Number.isFinite(Number(x.amountCRC)) && Number(x.amountCRC) >= 0)
-        .map((x) => ({
-          id: typeof x.id === 'string' && x.id ? x.id : uid('exp'),
-          categoryId: typeof x.categoryId === 'string' ? x.categoryId : '',
-          amountOriginal: num(x.amountOriginal, num(x.amountCRC)),
-          currencyOriginal: x.currencyOriginal === 'USD' ? 'USD' : 'CRC',
-          exchangeRateUsed: num(x.exchangeRateUsed) > 0 ? num(x.exchangeRateUsed) : FALLBACK_RATE,
-          amountCRC: Math.round(Number(x.amountCRC)),
-          description: cleanText(x.description, 80),
-          bankId: bankById(x.bankId) ? x.bankId : s.profile.primaryBankId,
-          date: x.date,
-          createdAt: num(x.createdAt, Date.now())
-        }));
+        .slice(0, 20000)
+        .filter((x) => x && typeof x === 'object' && isValidDate(x.date) && Number.isFinite(Number(x.amountCRC)) && Number(x.amountCRC) >= 0 && Number(x.amountCRC) <= MAX_AMOUNT)
+        .map((x) => {
+          const catId = typeof x.categoryId === 'string' && validCategoryIds.has(x.categoryId) ? x.categoryId : '';
+          const accId = typeof x.accountId === 'string' && validAccountIds.has(x.accountId) ? x.accountId : '';
+          const cur = CURRENCIES.includes(x.currencyOriginal) ? x.currencyOriginal : 'CRC';
+          const orig = clamp(Math.max(0, num(x.amountOriginal, num(x.amountCRC))), 0, MAX_AMOUNT);
+          const rate = num(x.exchangeRateUsed);
+          return {
+            id: cleanId(x.id) || uid('exp'),
+            categoryId: catId,
+            amountOriginal: orig,
+            currencyOriginal: cur,
+            exchangeRateUsed: (rate > 100 && rate < 5000) ? rate : FALLBACK_RATE,
+            amountCRC: Math.round(Number(x.amountCRC)),
+            description: cleanText(x.description, 80),
+            bankId: bankById(x.bankId) ? x.bankId : s.profile.primaryBankId,
+            accountId: accId,
+            date: x.date,
+            createdAt: num(x.createdAt, Date.now())
+          };
+        });
     }
     return s;
   }
@@ -247,8 +553,8 @@
       if (!raw) return defaultState();
       return sanitizeState(JSON.parse(raw));
     } catch (err) {
-      try { if (raw) localStorage.setItem(`${STORAGE_KEY}_corrupt`, raw); } catch (e2) { /* noop */ }
       corruptNotice = !!raw;
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e2) { /* noop */ }
       return defaultState();
     }
   }
@@ -268,6 +574,18 @@
     }
   }
 
+  // #25 Validar que referencias (categoría, cuenta) pertenecen al usuario actual
+  function ownCategoryIdOrNull(id) {
+    if (!id) return null;
+    const cat = state.categories.find((c) => c.id === id);
+    return (cat && isUUID(cat.id)) ? cat.id : null;
+  }
+  function ownAccountIdOrNull(id) {
+    if (!id) return null;
+    const acc = state.accounts.find((a) => a.id === id);
+    return (acc && isUUID(acc.id)) ? acc.id : null;
+  }
+
   /* ------------------------------------------------------------------------
      Motor de cálculos
      ------------------------------------------------------------------------ */
@@ -285,9 +603,18 @@
   function monthDeposits(monthStr) { return state.savings.deposits.filter((d) => monthOf(d.date) === monthStr); }
   const sumBy = (arr, key) => arr.reduce((a, x) => a + num(x[key]), 0);
 
-  function getCategorySummary(categoryId, monthStr) {
+  function budgetFor(categoryId, monthStr) {
+    let bestMonth = '';
+    Object.keys(state.budgets).forEach((m) => {
+      if (isSafeKey(m) && m <= monthStr && m > bestMonth && state.budgets[m] && state.budgets[m][categoryId] != null) bestMonth = m;
+    });
+    if (bestMonth) return Math.max(0, num(state.budgets[bestMonth][categoryId]));
     const cat = state.categories.find((c) => c.id === categoryId);
-    const budgetCRC = cat ? Math.max(0, num(cat.budgetCRC)) : 0;
+    return cat ? Math.max(0, num(cat.budgetCRC)) : 0;
+  }
+
+  function getCategorySummary(categoryId, monthStr) {
+    const budgetCRC = budgetFor(categoryId, monthStr);
     const spentCRC = sumBy(monthExpenses(monthStr).filter((e) => e.categoryId === categoryId), 'amountCRC');
     const remainingCRC = budgetCRC - spentCRC;
     let percentUsed = 0;
@@ -315,7 +642,7 @@
 
   function getGlobalSummary(monthStr) {
     const salaryCRC = monthlyIncome();
-    const totalBudgetedCRC = sumBy(state.categories, 'budgetCRC');
+    const totalBudgetedCRC = state.categories.reduce((a, c) => a + budgetFor(c.id, monthStr), 0);
     const totalSpentCRC = sumBy(monthExpenses(monthStr), 'amountCRC');
     const totalSavedCRC = sumBy(monthDeposits(monthStr), 'amountCRC');
     const availableCRC = salaryCRC - totalSpentCRC - totalSavedCRC;
@@ -328,7 +655,7 @@
   const statusOfPct = (p) => (p >= 100 ? 'exceeded' : p >= 80 ? 'warn' : 'normal');
 
   /* ------------------------------------------------------------------------
-     Toasts
+     Toasts (#36 textContent)
      ------------------------------------------------------------------------ */
   function toast(msg, opts = {}) {
     const c = $('toast-container');
@@ -337,7 +664,7 @@
     el.className = `toast liquid-glass ${opts.type || ''}`;
     el.setAttribute('role', opts.type === 'danger' ? 'alert' : 'status');
     const span = document.createElement('span');
-    span.textContent = msg;
+    span.textContent = String(msg || '');
     el.appendChild(span);
     const remove = () => {
       el.classList.remove('show');
@@ -347,7 +674,7 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'toast-action';
-      b.textContent = opts.action.label;
+      b.textContent = String(opts.action.label || 'Deshacer');
       b.addEventListener('click', () => { try { opts.action.fn(); } catch (e) { /* noop */ } remove(); });
       el.appendChild(b);
     }
@@ -358,16 +685,57 @@
   }
 
   /* ------------------------------------------------------------------------
-     Tipo de cambio
+     Notificaciones (#61, #62, #63)
+     ------------------------------------------------------------------------ */
+  async function requestNotificationPermissionFromUser() {
+    if (!('Notification' in window)) return false;
+    if (Notification.permission === 'granted') return true;
+    if (Notification.permission === 'denied') return false;
+    try {
+      const res = await Notification.requestPermission();
+      return res === 'granted';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // #62 Notificación sin montos ni datos sensibles en pantalla bloqueada
+  function sendPrivateNotification(title, body) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const n = new Notification(String(title).slice(0, 60), {
+        body: String(body).slice(0, 120),
+        tag: 'colon-reminder',
+        renotify: false,
+        data: { url: '/' }
+      });
+      n.onclick = () => {
+        try {
+          if (isSafeUrl(n.data && n.data.url)) window.focus();
+          n.close();
+        } catch (e) { /* noop */ }
+      };
+    } catch (e) { /* noop */ }
+  }
+
+  /* ------------------------------------------------------------------------
+     Tipo de cambio (solo HTTPS, orígenes confiables #43, #52)
      ------------------------------------------------------------------------ */
   let rateFetching = false;
   let lastFetchFailed = false;
 
   async function fetchJSON(url, timeoutMs = 6000) {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') throw new Error('HTTPS requerido');
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      const res = await fetch(parsed.href, {
+        signal: ctrl.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     } finally {
@@ -378,7 +746,7 @@
   function applyRate(rate, source) {
     state.exchangeRate.usdToCrc = Math.round(rate * 100) / 100;
     state.exchangeRate.lastUpdated = new Date().toISOString();
-    state.exchangeRate.source = source;
+    state.exchangeRate.source = RATE_SOURCES.includes(source) ? source : 'fallback';
     saveState();
   }
 
@@ -397,13 +765,13 @@
       try {
         const d = await fetchJSON('https://open.er-api.com/v6/latest/USD');
         const r = num(d && d.rates && d.rates.CRC);
-        if (r > 100) { applyRate(r, 'open.er-api'); ok = true; }
+        if (r > 100 && r < 5000) { applyRate(r, 'open.er-api'); ok = true; }
       } catch (e) { /* siguiente fuente */ }
       if (!ok) {
         try {
           const d = await fetchJSON('https://api.frankfurter.app/latest?from=USD&to=CRC');
           const r = num(d && d.rates && d.rates.CRC);
-          if (r > 100) { applyRate(r, 'frankfurter'); ok = true; }
+          if (r > 100 && r < 5000) { applyRate(r, 'frankfurter'); ok = true; }
         } catch (e) { /* queda tasa guardada */ }
       }
     } finally {
@@ -428,11 +796,11 @@
   }
 
   /* ------------------------------------------------------------------------
-     Renderizado
+     Renderizado (#35 escape estricto, #36 textContent donde aplica)
      ------------------------------------------------------------------------ */
   let activeView = 'dashboard';
 
-  function setText(id, text) { const el = $(id); if (el) el.textContent = text; }
+  function setText(id, text) { const el = $(id); if (el) el.textContent = String(text == null ? '' : text); }
   function setBar(barId, fillId, pct, status) {
     const bar = $(barId); const fill = $(fillId);
     const w = clamp(num(pct), 0, 100);
@@ -530,9 +898,8 @@
     const shown = items.slice(0, 40);
     ul.innerHTML = shown.map((e) => {
       const cat = state.categories.find((c) => c.id === e.categoryId);
-      const bank = bankById(e.bankId);
       const title = e.description || (cat ? cat.name : 'Sin categoría');
-      const sub = [cat ? cat.name : 'Sin categoría', bank ? bank.short : '', shortDate(e.date)].filter(Boolean).join(' · ');
+      const sub = [cat ? cat.name : 'Sin categoría', paymentLabel(e), shortDate(e.date)].filter(Boolean).join(' · ');
       const usdLine = e.currencyOriginal === 'USD' ? `<div class="row-sub">${esc(formatUSD(e.amountOriginal))}</div>` : '';
       return `<li class="row">
         <div class="row-icon" aria-hidden="true">${esc(cat ? cat.icon : '❔')}</div>
@@ -577,8 +944,7 @@
       return;
     }
     ul.innerHTML = items.map((d) => {
-      const bank = bankById(d.bankId);
-      const sub = [d.note, bank ? bank.short : '', shortDate(d.date)].filter(Boolean).join(' · ');
+      const sub = [d.note, paymentLabel(d), shortDate(d.date)].filter(Boolean).join(' · ');
       return `<li class="row">
         <div class="row-icon" aria-hidden="true">💰</div>
         <div class="row-main"><div class="row-title">${esc(d.note || 'Aporte de ahorro')}</div><div class="row-sub">${esc(sub)}</div></div>
@@ -663,6 +1029,215 @@
     return base;
   }
 
+  /* Logos de suscripciones a color con doble fuente automática y fallback a emoji (CSP-safe):
+     1) Simple Icons CDN (SVG vectorial oficial)
+     2) Google Favicon API (cubre Disney+, Max, Prime, bancos/telecom de CR, etc.)
+     3) Emoji original si no hay conexión o falla todo. */
+  const SUB_SIMPLE_ICONS = Object.freeze({
+    netflix: 'netflix',
+    spotify: 'spotify',
+    youtube: 'youtube',
+    youtubepremium: 'youtube',
+    youtubemusic: 'youtubemusic',
+    apple: 'apple',
+    applemusic: 'applemusic',
+    appletv: 'appletv',
+    appleone: 'apple',
+    icloud: 'icloud',
+    icloudplus: 'icloud',
+    chatgpt: 'openai',
+    openai: 'openai',
+    claude: 'anthropic',
+    anthropic: 'anthropic',
+    gemini: 'googlegemini',
+    googleone: 'google',
+    google: 'google',
+    googleworkspace: 'google',
+    canva: 'canva',
+    notion: 'notion',
+    slack: 'slack',
+    figma: 'figma',
+    github: 'github',
+    githubcopilot: 'githubcopilot',
+    playstation: 'playstation',
+    psplus: 'playstation',
+    nintendo: 'nintendo',
+    steam: 'steam',
+    twitch: 'twitch',
+    crunchyroll: 'crunchyroll',
+    uber: 'uber',
+    uberone: 'uber',
+    duolingo: 'duolingo',
+    dropbox: 'dropbox',
+    telegram: 'telegram',
+    zoom: 'zoom',
+    deezer: 'deezer',
+    tidal: 'tidal',
+    patreon: 'patreon',
+    discord: 'discord',
+    discordnitro: 'discord',
+    x: 'x',
+    twitter: 'x',
+    strava: 'strava',
+    cloudflare: 'cloudflare',
+    vercel: 'vercel',
+    supabase: 'supabase',
+    netlify: 'netlify',
+    hbo: 'hbo',
+    hbomax: 'hbo',
+    max: 'hbo'
+  });
+
+  const SUB_DOMAINS = Object.freeze({
+    netflix: 'netflix.com',
+    spotify: 'spotify.com',
+    youtube: 'youtube.com',
+    youtubepremium: 'youtube.com',
+    youtubemusic: 'music.youtube.com',
+    disney: 'disneyplus.com',
+    disneyplus: 'disneyplus.com',
+    starplus: 'starplus.com',
+    max: 'max.com',
+    hbo: 'max.com',
+    hbomax: 'max.com',
+    prime: 'primevideo.com',
+    primevideo: 'primevideo.com',
+    amazonprime: 'primevideo.com',
+    amazon: 'amazon.com',
+    paramount: 'paramountplus.com',
+    paramountplus: 'paramountplus.com',
+    crunchyroll: 'crunchyroll.com',
+    vix: 'vix.com',
+    mubi: 'mubi.com',
+    apple: 'apple.com',
+    applemusic: 'music.apple.com',
+    appletv: 'tv.apple.com',
+    appleone: 'apple.com',
+    icloud: 'icloud.com',
+    icloudplus: 'icloud.com',
+    chatgpt: 'chatgpt.com',
+    openai: 'openai.com',
+    claude: 'claude.ai',
+    anthropic: 'anthropic.com',
+    gemini: 'gemini.google.com',
+    googleone: 'one.google.com',
+    google: 'google.com',
+    googleworkspace: 'workspace.google.com',
+    perplexity: 'perplexity.ai',
+    midjourney: 'midjourney.com',
+    microsoft: 'microsoft.com',
+    microsoft365: 'microsoft.com',
+    office365: 'microsoft.com',
+    adobe: 'adobe.com',
+    creativecloud: 'adobe.com',
+    photoshop: 'adobe.com',
+    canva: 'canva.com',
+    capcut: 'capcut.com',
+    notion: 'notion.so',
+    slack: 'slack.com',
+    figma: 'figma.com',
+    github: 'github.com',
+    githubcopilot: 'github.com',
+    zoom: 'zoom.us',
+    linkedin: 'linkedin.com',
+    dropbox: 'dropbox.com',
+    onedrive: 'onedrive.com',
+    discord: 'discord.com',
+    discordnitro: 'discord.com',
+    telegram: 'telegram.org',
+    whatsapp: 'whatsapp.com',
+    x: 'x.com',
+    twitter: 'x.com',
+    playstation: 'playstation.com',
+    psplus: 'playstation.com',
+    xbox: 'xbox.com',
+    gamepass: 'xbox.com',
+    nintendo: 'nintendo.com',
+    steam: 'steampowered.com',
+    twitch: 'twitch.tv',
+    epicgames: 'epicgames.com',
+    ea: 'ea.com',
+    eaplay: 'ea.com',
+    uber: 'uber.com',
+    uberone: 'uber.com',
+    pedidosya: 'pedidosya.com',
+    rappi: 'rappi.com',
+    didi: 'didiglobal.com',
+    duolingo: 'duolingo.com',
+    audible: 'audible.com',
+    kindle: 'amazon.com',
+    deezer: 'deezer.com',
+    tidal: 'tidal.com',
+    soundcloud: 'soundcloud.com',
+    patreon: 'patreon.com',
+    onlyfans: 'onlyfans.com',
+    strava: 'strava.com',
+    smartfit: 'smartfit.com',
+    gym: 'smartfit.com',
+    kolbi: 'kolbi.cr',
+    ice: 'grupoice.com',
+    claro: 'claro.cr',
+    liberty: 'libertycr.com',
+    movistar: 'libertycr.com',
+    tigo: 'tigo.cr',
+    telecable: 'telecablecr.com',
+    cabletica: 'libertycr.com',
+    metrocom: 'metrocom.cr',
+    jasec: 'jasec.go.cr',
+    cnfl: 'cnfl.go.cr',
+    aya: 'aya.go.cr',
+    cloudflare: 'cloudflare.com',
+    vercel: 'vercel.com',
+    supabase: 'supabase.com',
+    netlify: 'netlify.com',
+    shopify: 'shopify.com'
+  });
+
+  function normServiceKey(val) {
+    return String(val || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+  }
+
+  function lookupInMap(map, rawSlug, rawName) {
+    const s = normServiceKey(rawSlug);
+    const n = normServiceKey(rawName);
+    if (s && map[s]) return map[s];
+    if (n && map[n]) return map[n];
+    for (const key of Object.keys(map)) {
+      if (key.length >= 3 && ((n && n.includes(key)) || (s && s.includes(key)))) return map[key];
+    }
+    return '';
+  }
+
+  function resolveSubLogoSources(item) {
+    if (!item || typeof item !== 'object') return { primary: '', fallbackUrl: '' };
+    const rawSlug = item.simple_icon_slug || item.brand_slug || item.catalog_slug || item.slug || '';
+    const rawName = item.name || '';
+    const explicitSi = normServiceKey(item.simple_icon_slug || item.brand_slug || '');
+    const siSlug = (explicitSi && /^[a-z0-9]{1,40}$/.test(explicitSi))
+      ? explicitSi
+      : lookupInMap(SUB_SIMPLE_ICONS, rawSlug, rawName);
+
+    const explicitDomain = String(item.domain || '').toLowerCase().trim();
+    const domain = /^[a-z0-9.-]+\.[a-z]{2,}$/.test(explicitDomain)
+      ? explicitDomain
+      : lookupInMap(SUB_DOMAINS, rawSlug, rawName);
+
+    const siUrl = siSlug ? `https://cdn.simpleicons.org/${siSlug}` : '';
+    const favUrl = domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128` : '';
+
+    if (siUrl) return { primary: siUrl, fallbackUrl: favUrl };
+    if (favUrl) return { primary: favUrl, fallbackUrl: '' };
+    return { primary: '', fallbackUrl: '' };
+  }
+
+  function renderSubIcon(item, fallbackEmoji) {
+    const emoji = esc(fallbackEmoji || '📦');
+    const { primary, fallbackUrl } = resolveSubLogoSources(item);
+    if (!primary) return emoji;
+    const fbAttr = fallbackUrl ? ` data-fallback-url="${esc(fallbackUrl)}"` : '';
+    return `<img class="sub-logo" src="${esc(primary)}" alt="" width="24" height="24" loading="lazy" decoding="async" referrerpolicy="no-referrer"${fbAttr} data-fallback="${emoji}">`;
+  }
+
   function renderSubscriptions() {
     const active = userSubscriptions.filter((s) => s.status === 'active');
     const totalCRC = active.reduce((acc, s) => acc + monthlySubCRC(s), 0);
@@ -682,7 +1257,7 @@
           const cycle = s.billing_cycle === 'yearly' ? 'Anual' : s.billing_cycle === 'quarterly' ? 'Trimestral' : s.billing_cycle === 'weekly' ? 'Semanal' : 'Mensual';
           const sub = `${cycle} · Próximo: ${shortDate(s.next_charge_on)}`;
           return `<li class="row" role="button" tabindex="0" data-action="edit-sub" data-id="${esc(s.id)}">
-            <div class="row-icon" aria-hidden="true">${esc(s.icon || '📦')}</div>
+            <div class="row-icon" aria-hidden="true">${renderSubIcon(s, s.icon)}</div>
             <div class="row-main"><div class="row-title">${esc(s.name)}</div><div class="row-sub">${esc(sub)}</div></div>
             <div class="row-end"><div class="row-amount">${esc(amt)}</div></div>
           </li>`;
@@ -697,9 +1272,60 @@
       } else {
         grid.innerHTML = subscriptionCatalog.map((item) => `
           <button type="button" class="cat-chip" data-action="pick-catalog" data-slug="${esc(item.slug)}">
-            <span class="cat-chip-icon" aria-hidden="true">${esc(item.icon)}</span><span>${esc(item.name)}</span>
+            <span class="cat-chip-icon" aria-hidden="true">${renderSubIcon(item, item.icon)}</span><span>${esc(item.name)}</span>
           </button>`).join('');
       }
+    }
+  }
+
+  function syncSubIconPreview() {
+    const input = $('sub-icon');
+    const nameInput = $('sub-name');
+    if (!input) return;
+    const field = input.parentElement;
+    if (!field) return;
+
+    let preview = $('sub-icon-preview');
+    if (!preview) {
+      preview = document.createElement('img');
+      preview.id = 'sub-icon-preview';
+      preview.className = 'sub-logo sub-logo-preview';
+      preview.alt = '';
+      preview.width = 24;
+      preview.height = 24;
+      preview.decoding = 'async';
+      preview.referrerPolicy = 'no-referrer';
+      preview.hidden = true;
+      field.classList.add('has-sub-preview');
+      field.appendChild(preview);
+      preview.addEventListener('error', () => {
+        const fbUrl = preview.getAttribute('data-fallback-url');
+        if (fbUrl) {
+          preview.removeAttribute('data-fallback-url');
+          preview.setAttribute('src', fbUrl);
+          return;
+        }
+        preview.hidden = true;
+        input.classList.remove('has-logo-overlay');
+      });
+    }
+
+    const { primary, fallbackUrl } = resolveSubLogoSources({
+      catalog_slug: editingSubSlug,
+      name: nameInput ? nameInput.value : ''
+    });
+
+    if (primary && document.activeElement !== input) {
+      if (fallbackUrl) preview.setAttribute('data-fallback-url', fallbackUrl);
+      else preview.removeAttribute('data-fallback-url');
+      if (preview.getAttribute('src') !== primary) {
+        preview.setAttribute('src', primary);
+      }
+      preview.hidden = false;
+      input.classList.add('has-logo-overlay');
+    } else {
+      preview.hidden = true;
+      input.classList.remove('has-logo-overlay');
     }
   }
 
@@ -720,6 +1346,7 @@
     if (del) { del.hidden = !sub; del.textContent = 'Eliminar suscripción'; }
     showError('sub-error', '');
     openModal('modal-sub');
+    syncSubIconPreview();
   }
 
   async function saveSub(ev) {
@@ -728,51 +1355,85 @@
     const name = cleanText($('sub-name').value, 40);
     const amount = parseAmount($('sub-amount').value);
     const nextDate = $('sub-next-date').value;
+    const cycle = BILLING_CYCLES.includes($('sub-cycle').value) ? $('sub-cycle').value : 'monthly';
+    const currency = CURRENCIES.includes($('sub-currency').value) ? $('sub-currency').value : 'CRC';
+
     if (!name) return showError('sub-error', 'Escribe un nombre.');
-    if (!Number.isFinite(amount) || amount <= 0) return showError('sub-error', 'Ingresa un monto mayor a cero.');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) return showError('sub-error', 'Ingresa un monto válido mayor a cero.');
     if (!isValidDate(nextDate)) return showError('sub-error', 'Elige una fecha válida.');
 
     const payload = {
-      catalog_slug: editingSubSlug || null,
+      catalog_slug: editingSubSlug ? cleanId(editingSubSlug, 64) : null,
       name,
       icon: cleanIcon($('sub-icon').value),
       amount,
-      currency: $('sub-currency').value === 'USD' ? 'USD' : 'CRC',
-      billing_cycle: $('sub-cycle').value,
+      currency,
+      billing_cycle: cycle,
       next_charge_on: nextDate,
       bank_id: bankById($('sub-bank').value) ? $('sub-bank').value : state.profile.primaryBankId,
       remind_days_before: clamp(parseInt($('sub-remind').value, 10) || 1, 0, 30),
       status: 'active'
     };
 
-    if (editingSubId) {
-      const { error } = await sb.from('subscriptions').update(payload).eq('id', editingSubId);
-      if (error) return showError('sub-error', error.message);
-      const idx = userSubscriptions.findIndex((x) => x.id === editingSubId);
-      if (idx >= 0) userSubscriptions[idx] = { ...userSubscriptions[idx], ...payload };
-    } else {
-      const { data, error } = await sb.from('subscriptions').insert(payload).select('*').single();
-      if (error) return showError('sub-error', error.message);
-      userSubscriptions.push(data);
+    try {
+      if (editingSubId) {
+        if (!isUUID(editingSubId) || !userSubscriptions.some((x) => x.id === editingSubId)) {
+          return showError('sub-error', 'La suscripción no existe o no te pertenece.');
+        }
+        const { error } = await sb.from('subscriptions')
+          .update(payload)
+          .eq('id', editingSubId)
+          .eq('user_id', currentUser.id);
+        if (error) return showError('sub-error', safeDbError(error, 'No se pudo actualizar la suscripción.'));
+        const idx = userSubscriptions.findIndex((x) => x.id === editingSubId);
+        if (idx >= 0) userSubscriptions[idx] = { ...userSubscriptions[idx], ...payload };
+      } else {
+        const { data, error } = await sb.from('subscriptions')
+          .insert(payload)
+          .select('*')
+          .single();
+        if (error || !data) return showError('sub-error', safeDbError(error, 'No se pudo guardar la suscripción.'));
+        userSubscriptions.push(data);
+      }
+      closeModal();
+      renderSubscriptions();
+      toast('Suscripción guardada.', { type: 'success' });
+    } catch (err) {
+      showError('sub-error', safeDbError(err, 'Error de conexión al guardar la suscripción.'));
     }
-    closeModal();
-    renderSubscriptions();
-    toast('Suscripción guardada.', { type: 'success' });
   }
 
   async function deleteSub() {
     const btn = $('btn-delete-sub');
-    if (!editingSubId) return;
+    if (!editingSubId || !sb || !currentUser) return;
     if (!subDeleteArmed) {
       subDeleteArmed = true;
       if (btn) btn.textContent = 'Toca de nuevo para confirmar';
       return;
     }
-    await sb.from('subscriptions').delete().eq('id', editingSubId);
-    userSubscriptions = userSubscriptions.filter((x) => x.id !== editingSubId);
-    closeModal();
-    renderSubscriptions();
-    toast('Suscripción eliminada.', { type: 'success' });
+    if (!isUUID(editingSubId) || !userSubscriptions.some((x) => x.id === editingSubId)) {
+      return showError('sub-error', 'No se pudo verificar la suscripción.');
+    }
+    try {
+      // #82 Verificar error antes de modificar estado local o anunciar éxito
+      const { error } = await sb.from('subscriptions')
+        .delete()
+        .eq('id', editingSubId)
+        .eq('user_id', currentUser.id);
+      if (error) {
+        subDeleteArmed = false;
+        if (btn) btn.textContent = 'Eliminar suscripción';
+        return showError('sub-error', safeDbError(error, 'No se pudo eliminar la suscripción.'));
+      }
+      userSubscriptions = userSubscriptions.filter((x) => x.id !== editingSubId);
+      closeModal();
+      renderSubscriptions();
+      toast('Suscripción eliminada.', { type: 'success' });
+    } catch (err) {
+      subDeleteArmed = false;
+      if (btn) btn.textContent = 'Eliminar suscripción';
+      showError('sub-error', safeDbError(err, 'Error de conexión al eliminar la suscripción.'));
+    }
   }
 
   function renderAll() {
@@ -809,10 +1470,17 @@
     if (submitBtn) submitBtn.textContent = authMode === 'register' ? 'Crear cuenta' : 'Entrar';
     if (subtitle) {
       subtitle.textContent = authMode === 'register'
-        ? 'Crea tu cuenta para guardar tu presupuesto, ahorros y gastos.'
+        ? `Crea tu cuenta (contraseña de ${MIN_PASSWORD_LEN}+ caracteres; recomendado ${RECOMMENDED_PASSWORD_LEN}+).`
         : 'Inicia sesión para sincronizar tus finanzas en la nube.';
     }
     showError('auth-error', '');
+  }
+
+  function disarmDeleteAccount() {
+    deleteAccountArmed = false;
+    if (deleteAccountTimer) { clearTimeout(deleteAccountTimer); deleteAccountTimer = null; }
+    const btnDelAcc = $('btn-delete-account');
+    if (btnDelAcc) btnDelAcc.textContent = 'Eliminar mi cuenta en la nube';
   }
 
   function updateAccountUI() {
@@ -821,7 +1489,7 @@
     const btnOpenAuth = $('btn-open-auth');
     const btnDelAcc = $('btn-delete-account');
     if (currentUser) {
-      if (emailEl) emailEl.textContent = `Sesión iniciada: ${currentUser.email}`;
+      if (emailEl) emailEl.textContent = `Sesión iniciada: ${currentUser.email || ''}`;
       if (btnLogout) btnLogout.hidden = false;
       if (btnOpenAuth) btnOpenAuth.hidden = true;
       if (btnDelAcc) { btnDelAcc.hidden = false; btnDelAcc.textContent = 'Eliminar mi cuenta en la nube'; }
@@ -831,18 +1499,30 @@
       if (btnOpenAuth) btnOpenAuth.hidden = false;
       if (btnDelAcc) btnDelAcc.hidden = true;
     }
-    deleteAccountArmed = false;
+    disarmDeleteAccount();
   }
 
   async function handleAuthSubmit(ev) {
     ev.preventDefault();
-    if (!sb) return showError('auth-error', 'No se pudo cargar Supabase. Revisa tu conexión.');
-    const email = ($('auth-email').value || '').trim();
-    const password = $('auth-password').value || '';
+    if (!sb) return showError('auth-error', 'No se pudo cargar el servicio de acceso. Revisa tu conexión.');
+
+    // #6 Comprobar bloqueo temporal por intentos fallidos
+    const waitSec = checkAuthLockout();
+    if (waitSec > 0) {
+      return showError('auth-error', `Demasiados intentos. Espera ${waitSec} segundos para volver a intentar.`);
+    }
+
+    const email = ($('auth-email').value || '').trim().toLowerCase();
+    const password = $('auth-password').value || ''; // #4 Nunca recortar ni truncar contraseñas
     const name = cleanText(($('auth-name').value || ''), 30);
 
     if (!email || !password) return showError('auth-error', 'Completa correo y contraseña.');
-    if (password.length < 6) return showError('auth-error', 'La contraseña debe tener al menos 6 caracteres.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showError('auth-error', 'Ingresa un correo electrónico válido.');
+
+    if (authMode === 'register') {
+      const pwCheck = validateNewPassword(password, email);
+      if (!pwCheck.ok) return showError('auth-error', pwCheck.message);
+    }
 
     const btn = $('auth-submit');
     if (btn) { btn.disabled = true; btn.textContent = 'Conectando…'; }
@@ -853,42 +1533,65 @@
         const { data, error } = await sb.auth.signUp({
           email,
           password,
-          options: { data: { display_name: name } }
+          options: {
+            data: { display_name: name },
+            emailRedirectTo: `${location.origin}/`
+          }
         });
         if (error) throw error;
-        if (data.user && !data.session) {
-          toast('Cuenta creada. Revisa tu correo para confirmarla.', { type: 'success', duration: 6000 });
+        resetAuthThrottle();
+        if (data && data.user && !data.session) {
+          toast('Si el correo es válido, recibirás un enlace para confirmar tu cuenta.', { type: 'success', duration: 6000 });
+          clearSensitiveForms();
           setAuthMode('login');
           return;
         }
         currentUser = data.user;
         if (name) { state.profile.userName = name; saveState(); }
+        clearSensitiveForms();
         toast('¡Cuenta creada y conectada!', { type: 'success' });
       } else {
         const { data, error } = await sb.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        resetAuthThrottle();
         currentUser = data.user;
+        clearSensitiveForms();
         toast('Sesión iniciada.', { type: 'success' });
       }
-      try { localStorage.removeItem('colon_guest_mode'); } catch (e) { /* noop */ }
+      try { localStorage.removeItem(GUEST_MODE_KEY); } catch (e) { /* noop */ }
       updateAccountUI();
       showAuthScreen(false);
       await syncFromSupabase();
     } catch (err) {
-      showError('auth-error', err.message || 'No se pudo autenticar. Verifica tus datos.');
+      if (authMode === 'login') registerAuthFailure();
+      showError('auth-error', safeAuthError(err, authMode));
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = authMode === 'register' ? 'Crear cuenta' : 'Entrar'; }
     }
   }
 
   async function handleLogout() {
-    if (sb) await sb.auth.signOut().catch(() => {});
+    let serverErr = null;
+    if (sb) {
+      try {
+        // #16, #18 Invalidar sesión en el servidor (global cierra otros dispositivos)
+        const { error } = await sb.auth.signOut({ scope: 'global' });
+        if (error) serverErr = error;
+      } catch (e) {
+        serverErr = e;
+      }
+    }
     currentUser = null;
-    userSubscriptions = [];
+    // #17 y #64 Borrar SIEMPRE datos locales, cachés privadas y suscripción push
+    await clearLocalUserData();
     updateAccountUI();
     closeModal();
     showAuthScreen(true);
-    toast('Sesión cerrada.', { type: 'success' });
+    if (serverErr) {
+      toast('Datos locales borrados. No se pudo confirmar el cierre en el servidor.', { type: 'warn', duration: 5500 });
+    } else {
+      toast('Sesión cerrada y datos del dispositivo limpiados.', { type: 'success' });
+    }
   }
 
   async function handleDeleteAccount() {
@@ -897,58 +1600,99 @@
     if (!deleteAccountArmed) {
       deleteAccountArmed = true;
       if (btn) btn.textContent = 'Toca de nuevo para BORRAR tu cuenta';
+      // Desarmar automáticamente después de 10 segundos para evitar toques accidentales
+      deleteAccountTimer = setTimeout(disarmDeleteAccount, 10000);
       return;
     }
-    const { error } = await sb.rpc('delete_my_account');
-    if (error) {
-      toast('No se pudo eliminar la cuenta: ' + error.message, { type: 'danger' });
-      deleteAccountArmed = false;
-      if (btn) btn.textContent = 'Eliminar mi cuenta en la nube';
-      return;
+    disarmDeleteAccount();
+    if (btn) { btn.disabled = true; btn.textContent = 'Eliminando…'; }
+
+    try {
+      const { error } = await sb.rpc('delete_my_account');
+      if (error) {
+        toast(safeDbError(error, 'No se pudo eliminar la cuenta en el servidor.'), { type: 'danger', duration: 6000 });
+        return;
+      }
+      await sb.auth.signOut({ scope: 'global' }).catch(() => {});
+      currentUser = null;
+      // #78 Borrar todos los datos del dispositivo tras eliminar la cuenta en servidor
+      await clearLocalUserData();
+      updateAccountUI();
+      closeModal();
+      showAuthScreen(true);
+      toast('Cuenta y datos locales eliminados.', { type: 'success', duration: 5000 });
+    } catch (err) {
+      toast(safeDbError(err, 'No se pudo eliminar la cuenta. Verifica tu conexión.'), { type: 'danger', duration: 6000 });
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Eliminar mi cuenta en la nube'; }
     }
-    await sb.auth.signOut().catch(() => {});
-    currentUser = null;
-    userSubscriptions = [];
-    updateAccountUI();
-    closeModal();
-    showAuthScreen(true);
-    toast('Cuenta eliminada de la nube.', { type: 'success' });
   }
 
+  // #82 Retornar boolean real y nunca tragar errores silenciosamente
   async function syncProfileToSupabase(patch) {
-    if (!sb || !currentUser) return;
+    if (!sb || !currentUser) return true;
     try {
-      await sb.from('profiles').update(patch).eq('id', currentUser.id);
-    } catch (e) { /* offline fallback */ }
+      const { error } = await sb.from('profiles').update(patch).eq('id', currentUser.id);
+      if (error) return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   async function syncFromSupabase() {
-    if (!sb || !currentUser) return;
+    if (!sb || !currentUser || isSyncing) return;
+    isSyncing = true;
     const uidUser = currentUser.id;
     try {
-      const [profRes, catRes, expRes, depRes, catalogRes, subsRes] = await Promise.all([
+      const [profRes, catRes, expRes, depRes, catalogRes, subsRes, accRes, budRes] = await Promise.all([
         sb.from('profiles').select('*').eq('id', uidUser).maybeSingle(),
         sb.from('categories').select('*').eq('user_id', uidUser).order('sort_order', { ascending: true }),
         sb.from('expenses').select('*').eq('user_id', uidUser).order('spent_on', { ascending: false }),
         sb.from('savings_deposits').select('*').eq('user_id', uidUser).order('deposited_on', { ascending: false }),
         sb.from('subscription_catalog').select('*').order('sort_order', { ascending: true }),
-        sb.from('subscriptions').select('*').eq('user_id', uidUser).order('next_charge_on', { ascending: true })
+        sb.from('subscriptions').select('*').eq('user_id', uidUser).order('next_charge_on', { ascending: true }),
+        sb.from('accounts').select('*').eq('user_id', uidUser).eq('archived', false).order('sort_order', { ascending: true }),
+        sb.from('budgets_monthly').select('category_id, month, budget_crc').eq('user_id', uidUser)
       ]);
 
       if (profRes.data) {
         const p = profRes.data;
         state.profile.userName = cleanText(p.display_name, 30);
-        if (p.salary_crc != null) state.profile.salaryCRC = num(p.salary_crc, state.profile.salaryCRC);
-        state.profile.payFrequency = p.pay_frequency === 'biweekly' ? 'biweekly' : 'monthly';
+        if (p.salary_crc != null) state.profile.salaryCRC = clamp(Math.max(0, num(p.salary_crc, state.profile.salaryCRC)), 0, MAX_AMOUNT);
+        state.profile.payFrequency = PAY_FREQUENCIES.includes(p.pay_frequency) ? p.pay_frequency : 'monthly';
         if (p.primary_bank_id && bankById(p.primary_bank_id)) state.profile.primaryBankId = p.primary_bank_id;
         state.theme = p.theme === 'light' ? 'light' : 'dark';
         applyTheme(state.theme);
-        state.exchangeRate.manualOverride = num(p.manual_rate) > 100 ? num(p.manual_rate) : null;
-        state.savings.goalType = p.savings_goal_type === 'percent' ? 'percent' : 'fixed';
-        if (p.savings_goal_value != null) state.savings.goalValue = num(p.savings_goal_value, state.savings.goalValue);
+        const mr = num(p.manual_rate);
+        state.exchangeRate.manualOverride = (mr >= 100 && mr <= 2000) ? mr : null;
+        state.savings.goalType = GOAL_TYPES.includes(p.savings_goal_type) ? p.savings_goal_type : 'fixed';
+        if (p.savings_goal_value != null) {
+          const maxG = state.savings.goalType === 'percent' ? 100 : MAX_AMOUNT;
+          state.savings.goalValue = clamp(Math.max(0, num(p.savings_goal_value, state.savings.goalValue)), 0, maxG);
+        }
         state.onboarded = !!p.onboarded;
         state.profile.notifySubscriptions = p.notify_subscriptions !== false;
         state.profile.notifyBudget = p.notify_budget !== false;
+        state.profile.privacyMode = p.privacy_mode === true;
+        applyPrivacy();
+      }
+
+      if (Array.isArray(accRes.data)) {
+        state.accounts = accRes.data.map((a) => cleanAccount({
+          id: a.id, name: a.name, kind: a.kind, bankId: a.bank_id, initialBalance: a.initial_balance
+        })).filter(Boolean);
+      }
+      if (Array.isArray(budRes.data)) {
+        const b = Object.create(null);
+        budRes.data.forEach((r) => {
+          const m = String(r.month || '').slice(0, 7);
+          const cid = String(r.category_id || '');
+          if (!isSafeKey(m) || !isValidMonth(m) || !isSafeKey(cid) || !cid) return;
+          if (!b[m]) b[m] = Object.create(null);
+          b[m][cid] = clamp(Math.max(0, Math.round(num(r.budget_crc))), 0, MAX_AMOUNT);
+        });
+        state.budgets = b;
       }
 
       if (Array.isArray(catRes.data)) {
@@ -956,42 +1700,57 @@
           id: String(c.id),
           name: cleanText(c.name, 40),
           icon: cleanIcon(c.icon),
-          budgetCRC: Math.max(0, Math.round(num(c.budget_crc)))
+          budgetCRC: clamp(Math.max(0, Math.round(num(c.budget_crc))), 0, MAX_AMOUNT)
         }));
       }
 
+      const validCatIds = new Set(state.categories.map((c) => c.id));
+      const validAccIds = new Set(state.accounts.map((a) => a.id));
+
       if (Array.isArray(expRes.data)) {
-        state.expenses = expRes.data.map((x) => ({
-          id: String(x.id),
-          categoryId: x.category_id ? String(x.category_id) : '',
-          amountOriginal: num(x.amount_original, num(x.amount_crc)),
-          currencyOriginal: x.currency_original === 'USD' ? 'USD' : 'CRC',
-          exchangeRateUsed: num(x.exchange_rate_used) > 0 ? num(x.exchange_rate_used) : FALLBACK_RATE,
-          amountCRC: Math.round(num(x.amount_crc)),
-          description: cleanText(x.description, 80),
-          bankId: bankById(x.bank_id) ? x.bank_id : state.profile.primaryBankId,
-          date: isValidDate(x.spent_on) ? x.spent_on : todayStr(),
-          createdAt: x.created_at ? Date.parse(x.created_at) : Date.now()
-        }));
+        state.expenses = expRes.data.map((x) => {
+          const cid = x.category_id ? String(x.category_id) : '';
+          const aid = x.account_id ? String(x.account_id) : '';
+          return {
+            id: String(x.id),
+            categoryId: validCatIds.has(cid) ? cid : '',
+            amountOriginal: clamp(Math.max(0, num(x.amount_original, num(x.amount_crc))), 0, MAX_AMOUNT),
+            currencyOriginal: CURRENCIES.includes(x.currency_original) ? x.currency_original : 'CRC',
+            exchangeRateUsed: num(x.exchange_rate_used) > 100 ? num(x.exchange_rate_used) : FALLBACK_RATE,
+            amountCRC: clamp(Math.max(0, Math.round(num(x.amount_crc))), 0, MAX_AMOUNT),
+            description: cleanText(x.description, 80),
+            bankId: bankById(x.bank_id) ? x.bank_id : state.profile.primaryBankId,
+            accountId: validAccIds.has(aid) ? aid : '',
+            date: isValidDate(x.spent_on) ? x.spent_on : todayStr(),
+            createdAt: x.created_at ? Date.parse(x.created_at) : Date.now()
+          };
+        });
       }
 
       if (Array.isArray(depRes.data)) {
-        state.savings.deposits = depRes.data.map((d) => ({
-          id: String(d.id),
-          amountCRC: Math.round(num(d.amount_crc)),
-          date: isValidDate(d.deposited_on) ? d.deposited_on : todayStr(),
-          note: cleanText(d.note, 80),
-          bankId: bankById(d.bank_id) ? d.bank_id : state.profile.primaryBankId
-        }));
+        state.savings.deposits = depRes.data.map((d) => {
+          const aid = d.account_id ? String(d.account_id) : '';
+          return {
+            id: String(d.id),
+            amountCRC: clamp(Math.max(0, Math.round(num(d.amount_crc))), 0, MAX_AMOUNT),
+            date: isValidDate(d.deposited_on) ? d.deposited_on : todayStr(),
+            note: cleanText(d.note, 80),
+            bankId: bankById(d.bank_id) ? d.bank_id : state.profile.primaryBankId,
+            accountId: validAccIds.has(aid) ? aid : ''
+          };
+        });
       }
 
       if (Array.isArray(catalogRes.data)) subscriptionCatalog = catalogRes.data;
       if (Array.isArray(subsRes.data)) userSubscriptions = subsRes.data;
 
       saveState();
+      populateBankSelects();
       renderAll();
     } catch (e) {
-      toast('No se pudo sincronizar con Supabase. Usando datos locales.', { type: 'warn' });
+      toast('No se pudo sincronizar con la nube. Usando datos locales.', { type: 'warn' });
+    } finally {
+      isSyncing = false;
     }
   }
 
@@ -1035,14 +1794,15 @@
     openModalId = null;
     categoryDeleteArmed = false;
     subDeleteArmed = false;
-    deleteAccountArmed = false;
+    accountDeleteArmed = false;
+    disarmDeleteAccount();
     resetReset();
     if (lastFocus && typeof lastFocus.focus === 'function') { try { lastFocus.focus({ preventScroll: true }); } catch (e) { /* noop */ } }
   }
   function showError(id, msg) {
     const el = $(id);
     if (!el) return;
-    el.textContent = msg;
+    el.textContent = String(msg || '');
     el.hidden = !msg;
   }
   function defaultDateForMonth() {
@@ -1050,7 +1810,7 @@
     return m === currentMonthStr() ? todayStr() : `${m}-01`;
   }
 
-  /* ----- Gasto ----- */
+  /* ----- Gasto (#25 validar propiedad de referencias, #82 no anunciar éxito falso) ----- */
   const expenseDraft = { currency: 'CRC', categoryId: '' };
 
   function openExpenseModal() {
@@ -1131,10 +1891,10 @@
     const { amount, crc } = currentExpenseCRC();
     const date = $('expense-date').value;
     if (!Number.isFinite(amount)) return showError('expense-error', 'Ingresa un monto mayor a cero.');
-    if (amount > 1e10) return showError('expense-error', 'Ese monto es demasiado grande.');
-    if (!state.categories.some((c) => c.id === expenseDraft.categoryId)) return showError('expense-error', 'Elige una categoría.');
+    if (amount > MAX_AMOUNT) return showError('expense-error', 'Ese monto es demasiado grande.');
+    if (!state.categories.some((c) => c.id === expenseDraft.categoryId)) return showError('expense-error', 'Elige una categoría válida.');
     if (!isValidDate(date)) return showError('expense-error', 'Elige una fecha válida.');
-    const bankId = bankById($('expense-bank').value) ? $('expense-bank').value : state.profile.primaryBankId;
+    const { bankId, accountId } = readPayment('expense-bank');
     const rate = effectiveRate();
     const expense = {
       id: uid('exp'),
@@ -1145,24 +1905,36 @@
       amountCRC: Math.round(crc),
       description: cleanText($('expense-desc').value, 80),
       bankId,
+      accountId,
       date,
       createdAt: Date.now()
     };
 
     if (sb && currentUser) {
-      const { data, error } = await sb.from('expenses').insert({
-        category_id: isUUID(expense.categoryId) ? expense.categoryId : null,
-        amount_original: expense.amountOriginal,
-        currency_original: expense.currencyOriginal,
-        exchange_rate_used: expense.exchangeRateUsed,
-        amount_crc: expense.amountCRC,
-        description: expense.description,
-        bank_id: expense.bankId,
-        spent_on: expense.date
-      }).select('id, created_at').single();
-      if (!error && data) {
+      const validCatId = ownCategoryIdOrNull(expense.categoryId);
+      const validAccId = ownAccountIdOrNull(expense.accountId);
+      if (expense.accountId && !validAccId) {
+        return showError('expense-error', 'La cuenta seleccionada no es válida.');
+      }
+      try {
+        const { data, error } = await sb.from('expenses').insert({
+          category_id: validCatId,
+          amount_original: expense.amountOriginal,
+          currency_original: expense.currencyOriginal,
+          exchange_rate_used: expense.exchangeRateUsed,
+          amount_crc: expense.amountCRC,
+          description: expense.description,
+          bank_id: expense.bankId,
+          account_id: validAccId,
+          spent_on: expense.date
+        }).select('id, created_at').single();
+        if (error || !data) {
+          return showError('expense-error', safeDbError(error, 'No se pudo guardar el gasto en la nube.'));
+        }
         expense.id = String(data.id);
         expense.createdAt = data.created_at ? Date.parse(data.created_at) : expense.createdAt;
+      } catch (err) {
+        return showError('expense-error', safeDbError(err, 'No se pudo guardar el gasto en la nube.'));
       }
     }
 
@@ -1182,32 +1954,54 @@
   async function deleteExpense(id) {
     const idx = state.expenses.findIndex((e) => e.id === id);
     if (idx < 0) return;
-    const [removed] = state.expenses.splice(idx, 1);
-    saveState();
-    renderAll();
+    const removed = state.expenses[idx];
 
     if (sb && currentUser && isUUID(id)) {
-      await sb.from('expenses').delete().eq('id', id).catch(() => {});
+      try {
+        const { error } = await sb.from('expenses').delete().eq('id', id).eq('user_id', currentUser.id);
+        if (error) {
+          toast(safeDbError(error, 'No se pudo eliminar el gasto en la nube.'), { type: 'danger' });
+          return;
+        }
+      } catch (err) {
+        toast(safeDbError(err, 'No se pudo eliminar el gasto en la nube.'), { type: 'danger' });
+        return;
+      }
     }
+
+    state.expenses.splice(idx, 1);
+    saveState();
+    renderAll();
 
     toast('Gasto eliminado.', {
       action: {
         label: 'Deshacer',
         fn: async () => {
+          const restored = { ...removed };
           if (sb && currentUser) {
-            const { data } = await sb.from('expenses').insert({
-              category_id: isUUID(removed.categoryId) ? removed.categoryId : null,
-              amount_original: removed.amountOriginal,
-              currency_original: removed.currencyOriginal,
-              exchange_rate_used: removed.exchangeRateUsed,
-              amount_crc: removed.amountCRC,
-              description: removed.description,
-              bank_id: removed.bankId,
-              spent_on: removed.date
-            }).select('id').single();
-            if (data) removed.id = String(data.id);
+            try {
+              const { data, error } = await sb.from('expenses').insert({
+                category_id: ownCategoryIdOrNull(restored.categoryId),
+                amount_original: restored.amountOriginal,
+                currency_original: restored.currencyOriginal,
+                exchange_rate_used: restored.exchangeRateUsed,
+                amount_crc: restored.amountCRC,
+                description: restored.description,
+                bank_id: restored.bankId,
+                account_id: ownAccountIdOrNull(restored.accountId),
+                spent_on: restored.date
+              }).select('id').single();
+              if (error || !data) {
+                toast(safeDbError(error, 'No se pudo restaurar el gasto en la nube.'), { type: 'danger' });
+                return;
+              }
+              restored.id = String(data.id);
+            } catch (err) {
+              toast(safeDbError(err, 'No se pudo restaurar el gasto en la nube.'), { type: 'danger' });
+              return;
+            }
           }
-          state.expenses.splice(Math.min(idx, state.expenses.length), 0, removed);
+          state.expenses.splice(Math.min(idx, state.expenses.length), 0, restored);
           saveState();
           renderAll();
         }
@@ -1226,7 +2020,10 @@
     setText('category-title', cat ? 'Editar categoría' : 'Nueva categoría');
     $('cat-name').value = cat ? cat.name : '';
     $('cat-icon').value = cat ? cat.icon : '🏷';
-    $('cat-budget').value = cat ? String(cat.budgetCRC) : '';
+    $('cat-budget').value = cat ? String(budgetFor(cat.id, state.profile.selectedMonth)) : '';
+    setText('cat-budget-hint', cat
+      ? `Este monto aplica desde ${monthLabel(state.profile.selectedMonth)} en adelante. Los meses anteriores no cambian.`
+      : 'Podrás ajustarlo mes a mes.');
     const del = $('btn-delete-category');
     if (del) { del.hidden = !cat; del.textContent = 'Eliminar categoría'; }
     showError('category-error', '');
@@ -1239,29 +2036,60 @@
     const budgetRaw = $('cat-budget').value.trim();
     const budget = budgetRaw === '' ? 0 : parseAmount(budgetRaw);
     if (!name) return showError('category-error', 'Escribe un nombre para la categoría.');
-    if (!Number.isFinite(budget) || budget < 0 || budget > 1e10) return showError('category-error', 'El presupuesto debe ser un monto válido.');
+    if (!Number.isFinite(budget) || budget < 0 || budget > MAX_AMOUNT) return showError('category-error', 'El presupuesto debe ser un monto válido.');
     const icon = cleanIcon($('cat-icon').value);
     const dup = state.categories.some((c) => c.id !== editingCategoryId && c.name.toLowerCase() === name.toLowerCase());
     if (dup) return showError('category-error', 'Ya existe una categoría con ese nombre.');
 
     if (editingCategoryId) {
       const c = state.categories.find((x) => x.id === editingCategoryId);
-      if (c) {
-        c.name = name; c.icon = icon; c.budgetCRC = Math.round(budget);
-        if (sb && currentUser && isUUID(c.id)) {
-          await sb.from('categories').update({ name: c.name, icon: c.icon, budget_crc: c.budgetCRC }).eq('id', c.id).catch(() => {});
+      if (!c) return showError('category-error', 'La categoría no existe.');
+      const month = state.profile.selectedMonth;
+      const newBudget = Math.round(budget);
+      const budgetChanged = newBudget !== budgetFor(c.id, month);
+
+      if (sb && currentUser && isUUID(c.id)) {
+        try {
+          const { error: catErr } = await sb.from('categories')
+            .update({ name, icon })
+            .eq('id', c.id)
+            .eq('user_id', currentUser.id);
+          if (catErr) return showError('category-error', safeDbError(catErr, 'No se pudo actualizar la categoría.'));
+          if (budgetChanged) {
+            const { error: budErr } = await sb.from('budgets_monthly').upsert({
+              user_id: currentUser.id,
+              category_id: c.id,
+              month: `${month}-01`,
+              budget_crc: newBudget
+            }, { onConflict: 'category_id,month' });
+            if (budErr) return showError('category-error', safeDbError(budErr, 'No se pudo actualizar el presupuesto del mes.'));
+          }
+        } catch (err) {
+          return showError('category-error', safeDbError(err, 'No se pudo guardar la categoría en la nube.'));
         }
+      }
+
+      c.name = name;
+      c.icon = icon;
+      if (budgetChanged) {
+        if (!state.budgets[month]) state.budgets[month] = Object.create(null);
+        state.budgets[month][c.id] = newBudget;
       }
     } else {
       const newCat = { id: uid('cat'), name, icon, budgetCRC: Math.round(budget) };
       if (sb && currentUser) {
-        const { data } = await sb.from('categories').insert({
-          name: newCat.name,
-          icon: newCat.icon,
-          budget_crc: newCat.budgetCRC,
-          sort_order: state.categories.length + 1
-        }).select('id').single();
-        if (data) newCat.id = String(data.id);
+        try {
+          const { data, error } = await sb.from('categories').insert({
+            name: newCat.name,
+            icon: newCat.icon,
+            budget_crc: newCat.budgetCRC,
+            sort_order: state.categories.length + 1
+          }).select('id').single();
+          if (error || !data) return showError('category-error', safeDbError(error, 'No se pudo crear la categoría en la nube.'));
+          newCat.id = String(data.id);
+        } catch (err) {
+          return showError('category-error', safeDbError(err, 'No se pudo crear la categoría en la nube.'));
+        }
       }
       state.categories.push(newCat);
     }
@@ -1282,29 +2110,53 @@
     }
     const removedIdx = state.categories.findIndex((c) => c.id === editingCategoryId);
     if (removedIdx < 0) return;
-    const [removed] = state.categories.splice(removedIdx, 1);
+    const removed = state.categories[removedIdx];
+
+    if (sb && currentUser && isUUID(removed.id)) {
+      try {
+        const { error } = await sb.from('categories').delete().eq('id', removed.id).eq('user_id', currentUser.id);
+        if (error) {
+          categoryDeleteArmed = false;
+          if (btn) btn.textContent = 'Eliminar categoría';
+          return showError('category-error', safeDbError(error, 'No se pudo eliminar la categoría en la nube.'));
+        }
+      } catch (err) {
+        categoryDeleteArmed = false;
+        if (btn) btn.textContent = 'Eliminar categoría';
+        return showError('category-error', safeDbError(err, 'No se pudo eliminar la categoría en la nube.'));
+      }
+    }
+
+    state.categories.splice(removedIdx, 1);
+    Object.keys(state.budgets).forEach((m) => { if (state.budgets[m]) delete state.budgets[m][removed.id]; });
     saveState();
     closeModal();
     renderAll();
-
-    if (sb && currentUser && isUUID(removed.id)) {
-      await sb.from('categories').delete().eq('id', removed.id).catch(() => {});
-    }
 
     toast('Categoría eliminada.', {
       action: {
         label: 'Deshacer',
         fn: async () => {
+          const restored = { ...removed };
           if (sb && currentUser) {
-            const { data } = await sb.from('categories').insert({
-              name: removed.name,
-              icon: removed.icon,
-              budget_crc: removed.budgetCRC,
-              sort_order: removedIdx + 1
-            }).select('id').single();
-            if (data) removed.id = String(data.id);
+            try {
+              const { data, error } = await sb.from('categories').insert({
+                name: restored.name,
+                icon: restored.icon,
+                budget_crc: restored.budgetCRC,
+                sort_order: removedIdx + 1
+              }).select('id').single();
+              if (error || !data) {
+                toast(safeDbError(error, 'No se pudo restaurar la categoría en la nube.'), { type: 'danger' });
+                return;
+              }
+              restored.id = String(data.id);
+            } catch (err) {
+              toast(safeDbError(err, 'No se pudo restaurar la categoría en la nube.'), { type: 'danger' });
+              return;
+            }
           }
-          state.categories.splice(Math.min(removedIdx, state.categories.length), 0, removed);
+          state.categories.splice(Math.min(removedIdx, state.categories.length), 0, restored);
           saveState();
           renderAll();
         }
@@ -1315,15 +2167,19 @@
   /* ----- Ahorro ----- */
   async function saveGoal(ev) {
     ev.preventDefault();
-    const type = $('goal-type').value === 'percent' ? 'percent' : 'fixed';
+    const type = GOAL_TYPES.includes($('goal-type').value) ? $('goal-type').value : 'fixed';
     const v = parseAmount($('goal-value').value);
     if (!Number.isFinite(v) || v < 0) return toast('Ingresa una meta válida.', { type: 'danger' });
     if (type === 'percent' && v > 100) return toast('El porcentaje no puede superar 100.', { type: 'danger' });
-    if (v > 1e10) return toast('Ese monto es demasiado grande.', { type: 'danger' });
+    if (v > MAX_AMOUNT) return toast('Ese monto es demasiado grande.', { type: 'danger' });
+
+    const ok = await syncProfileToSupabase({ savings_goal_type: type, savings_goal_value: v });
+    if (sb && currentUser && !ok) {
+      return toast('No se pudo guardar la meta en la nube. Intenta de nuevo.', { type: 'danger' });
+    }
     state.savings.goalType = type;
     state.savings.goalValue = v;
     saveState();
-    await syncProfileToSupabase({ savings_goal_type: type, savings_goal_value: v });
     renderAll();
     toast('Meta de ahorro guardada.', { type: 'success' });
   }
@@ -1333,24 +2189,34 @@
     const amount = parseAmount($('deposit-amount').value);
     const date = $('deposit-date').value;
     if (!Number.isFinite(amount) || amount <= 0) return showError('deposit-error', 'Ingresa un monto mayor a cero.');
-    if (amount > 1e10) return showError('deposit-error', 'Ese monto es demasiado grande.');
+    if (amount > MAX_AMOUNT) return showError('deposit-error', 'Ese monto es demasiado grande.');
     if (!isValidDate(date)) return showError('deposit-error', 'Elige una fecha válida.');
     const dep = {
       id: uid('dep'),
       amountCRC: Math.round(amount),
       date,
       note: cleanText($('deposit-note').value, 80),
-      bankId: bankById($('deposit-bank').value) ? $('deposit-bank').value : state.profile.primaryBankId
+      ...readPayment('deposit-bank')
     };
+
     if (sb && currentUser) {
-      const { data } = await sb.from('savings_deposits').insert({
-        amount_crc: dep.amountCRC,
-        deposited_on: dep.date,
-        note: dep.note,
-        bank_id: dep.bankId
-      }).select('id').single();
-      if (data) dep.id = String(data.id);
+      const validAccId = ownAccountIdOrNull(dep.accountId);
+      if (dep.accountId && !validAccId) return showError('deposit-error', 'La cuenta seleccionada no es válida.');
+      try {
+        const { data, error } = await sb.from('savings_deposits').insert({
+          amount_crc: dep.amountCRC,
+          deposited_on: dep.date,
+          note: dep.note,
+          bank_id: dep.bankId,
+          account_id: validAccId
+        }).select('id').single();
+        if (error || !data) return showError('deposit-error', safeDbError(error, 'No se pudo registrar el aporte en la nube.'));
+        dep.id = String(data.id);
+      } catch (err) {
+        return showError('deposit-error', safeDbError(err, 'No se pudo registrar el aporte en la nube.'));
+      }
     }
+
     state.savings.deposits.push(dep);
     if (monthOf(date) !== state.profile.selectedMonth) state.profile.selectedMonth = monthOf(date);
     saveState();
@@ -1364,28 +2230,50 @@
   async function deleteDeposit(id) {
     const idx = state.savings.deposits.findIndex((d) => d.id === id);
     if (idx < 0) return;
-    const [removed] = state.savings.deposits.splice(idx, 1);
-    saveState();
-    renderAll();
+    const removed = state.savings.deposits[idx];
 
     if (sb && currentUser && isUUID(id)) {
-      await sb.from('savings_deposits').delete().eq('id', id).catch(() => {});
+      try {
+        const { error } = await sb.from('savings_deposits').delete().eq('id', id).eq('user_id', currentUser.id);
+        if (error) {
+          toast(safeDbError(error, 'No se pudo eliminar el aporte en la nube.'), { type: 'danger' });
+          return;
+        }
+      } catch (err) {
+        toast(safeDbError(err, 'No se pudo eliminar el aporte en la nube.'), { type: 'danger' });
+        return;
+      }
     }
+
+    state.savings.deposits.splice(idx, 1);
+    saveState();
+    renderAll();
 
     toast('Aporte eliminado.', {
       action: {
         label: 'Deshacer',
         fn: async () => {
+          const restored = { ...removed };
           if (sb && currentUser) {
-            const { data } = await sb.from('savings_deposits').insert({
-              amount_crc: removed.amountCRC,
-              deposited_on: removed.date,
-              note: removed.note,
-              bank_id: removed.bankId
-            }).select('id').single();
-            if (data) removed.id = String(data.id);
+            try {
+              const { data, error } = await sb.from('savings_deposits').insert({
+                amount_crc: restored.amountCRC,
+                deposited_on: restored.date,
+                note: restored.note,
+                bank_id: restored.bankId,
+                account_id: ownAccountIdOrNull(restored.accountId)
+              }).select('id').single();
+              if (error || !data) {
+                toast(safeDbError(error, 'No se pudo restaurar el aporte en la nube.'), { type: 'danger' });
+                return;
+              }
+              restored.id = String(data.id);
+            } catch (err) {
+              toast(safeDbError(err, 'No se pudo restaurar el aporte en la nube.'), { type: 'danger' });
+              return;
+            }
           }
-          state.savings.deposits.splice(Math.min(idx, state.savings.deposits.length), 0, removed);
+          state.savings.deposits.splice(Math.min(idx, state.savings.deposits.length), 0, restored);
           saveState();
           renderAll();
         }
@@ -1399,23 +2287,29 @@
     const v = parseAmount($('manual-rate').value);
     if (!Number.isFinite(v) || v < 100 || v > 2000) return toast('Ingresa una tasa entre ₡100 y ₡2.000 por dólar.', { type: 'danger' });
     const rounded = Math.round(v * 100) / 100;
+    const ok = await syncProfileToSupabase({ manual_rate: rounded });
+    if (sb && currentUser && !ok) return toast('No se pudo guardar tu tasa en la nube.', { type: 'danger' });
     state.exchangeRate.manualOverride = rounded;
     saveState();
-    await syncProfileToSupabase({ manual_rate: rounded });
     renderAll();
     toast('Usando tu tasa manual.', { type: 'success' });
   }
 
   async function clearManualRate() {
+    const ok = await syncProfileToSupabase({ manual_rate: null });
+    if (sb && currentUser && !ok) return toast('No se pudo actualizar la tasa en la nube.', { type: 'danger' });
     state.exchangeRate.manualOverride = null;
     saveState();
-    await syncProfileToSupabase({ manual_rate: null });
     renderAll();
     toast('Tasa automática activada.', { type: 'success' });
     fetchDailyExchangeRate(false);
   }
 
   /* ----- Ajustes ----- */
+  function applyPrivacy() {
+    document.body.classList.toggle('privacy', !!state.profile.privacyMode);
+  }
+
   function openSettings() {
     $('set-name').value = state.profile.userName;
     $('set-salary').value = String(state.profile.salaryCRC);
@@ -1423,6 +2317,8 @@
     $('set-bank').value = state.profile.primaryBankId;
     if ($('toggle-notify-subs')) $('toggle-notify-subs').checked = state.profile.notifySubscriptions !== false;
     if ($('toggle-notify-budget')) $('toggle-notify-budget').checked = state.profile.notifyBudget !== false;
+    if ($('toggle-privacy')) $('toggle-privacy').checked = state.profile.privacyMode === true;
+    renderAccountList();
     showError('settings-error', '');
     resetReset();
     updateAccountUI();
@@ -1432,24 +2328,166 @@
   async function saveSettings(ev) {
     ev.preventDefault();
     const salary = parseAmount($('set-salary').value);
-    if (!Number.isFinite(salary) || salary < 0 || salary > 1e10) return showError('settings-error', 'Ingresa un salario válido.');
-    state.profile.userName = cleanText($('set-name').value, 30);
-    state.profile.salaryCRC = Math.round(salary);
-    state.profile.payFrequency = $('set-frequency').value === 'biweekly' ? 'biweekly' : 'monthly';
-    if (bankById($('set-bank').value)) state.profile.primaryBankId = $('set-bank').value;
-    state.onboarded = true;
-    saveState();
-    await syncProfileToSupabase({
-      display_name: state.profile.userName,
-      salary_crc: state.profile.salaryCRC,
-      pay_frequency: state.profile.payFrequency,
-      primary_bank_id: state.profile.primaryBankId,
+    if (!Number.isFinite(salary) || salary < 0 || salary > MAX_AMOUNT) return showError('settings-error', 'Ingresa un salario válido.');
+    const userName = cleanText($('set-name').value, 30);
+    const salaryCRC = Math.round(salary);
+    const payFrequency = PAY_FREQUENCIES.includes($('set-frequency').value) ? $('set-frequency').value : 'monthly';
+    const primaryBankId = bankById($('set-bank').value) ? $('set-bank').value : state.profile.primaryBankId;
+    const privacyMode = $('toggle-privacy') ? !!$('toggle-privacy').checked : state.profile.privacyMode;
+
+    const ok = await syncProfileToSupabase({
+      privacy_mode: privacyMode,
+      display_name: userName,
+      salary_crc: salaryCRC,
+      pay_frequency: payFrequency,
+      primary_bank_id: primaryBankId,
       onboarded: true
     });
+    if (sb && currentUser && !ok) {
+      return showError('settings-error', 'No se pudieron guardar los ajustes en la nube. Intenta de nuevo.');
+    }
+
+    state.profile.userName = userName;
+    state.profile.salaryCRC = salaryCRC;
+    state.profile.payFrequency = payFrequency;
+    state.profile.primaryBankId = primaryBankId;
+    state.profile.privacyMode = privacyMode;
+    state.onboarded = true;
+    applyPrivacy();
+    saveState();
     showError('settings-error', '');
     closeModal();
     renderAll();
     toast('Ajustes guardados.', { type: 'success' });
+  }
+
+  /* ----- Cuentas ----- */
+  let editingAccountId = null;
+  let accountDeleteArmed = false;
+
+  function accountBalance(a) {
+    const out = sumBy(state.expenses.filter((e) => e.accountId === a.id), 'amountCRC');
+    const inn = sumBy(state.savings.deposits.filter((d) => d.accountId === a.id), 'amountCRC');
+    return a.initialBalance - out + inn;
+  }
+
+  function renderAccountList() {
+    const ul = $('account-list');
+    if (!ul) return;
+    if (!state.accounts.length) {
+      ul.innerHTML = '<li class="empty">Aún no tienes cuentas. Crea una para saber con qué pagas cada gasto.</li>';
+      return;
+    }
+    ul.innerHTML = state.accounts.map((a) => {
+      const bank = bankById(a.bankId);
+      const sub = [ACCOUNT_KIND_LABEL[a.kind], bank ? bank.short : ''].filter(Boolean).join(' · ');
+      const bal = accountBalance(a);
+      return `<li class="row" role="button" tabindex="0" data-action="edit-account" data-id="${esc(a.id)}">
+        <div class="row-main"><div class="row-title">${esc(a.name)}</div><div class="row-sub">${esc(sub)}</div></div>
+        <div class="row-end"><div class="row-amount ${bal < 0 ? '' : 'positive'}">${esc(formatCRC(bal))}</div><div class="row-sub">saldo estimado</div></div>
+      </li>`;
+    }).join('');
+  }
+
+  function openAccountModal(id) {
+    const a = id ? accountById(id) : null;
+    editingAccountId = a ? a.id : null;
+    accountDeleteArmed = false;
+    setText('account-title', a ? 'Editar cuenta' : 'Nueva cuenta');
+    $('acc-name').value = a ? a.name : '';
+    $('acc-kind').value = a ? a.kind : 'bank';
+    $('acc-bank').value = a && a.bankId ? a.bankId : '';
+    $('acc-balance').value = a ? String(a.initialBalance) : '';
+    const del = $('btn-delete-account-item');
+    if (del) { del.hidden = !a; del.textContent = 'Eliminar cuenta'; }
+    showError('account-error', '');
+    openModal('modal-account');
+  }
+
+  async function saveAccount(ev) {
+    ev.preventDefault();
+    const name = cleanText($('acc-name').value, 40);
+    const balRaw = $('acc-balance').value.trim();
+    const balance = balRaw === '' ? 0 : parseAmount(balRaw);
+    if (!name) return showError('account-error', 'Escribe un nombre para la cuenta.');
+    if (!Number.isFinite(balance) || Math.abs(balance) > MAX_AMOUNT) return showError('account-error', 'El saldo inicial debe ser un monto válido.');
+    if (state.accounts.some((a) => a.id !== editingAccountId && a.name.toLowerCase() === name.toLowerCase())) {
+      return showError('account-error', 'Ya tienes una cuenta con ese nombre.');
+    }
+    const kind = ACCOUNT_KINDS.includes($('acc-kind').value) ? $('acc-kind').value : 'bank';
+    const bankId = bankById($('acc-bank').value) ? $('acc-bank').value : '';
+    const fields = { name, kind, bank_id: bankId || null, initial_balance: Math.round(balance) };
+
+    if (editingAccountId) {
+      const a = accountById(editingAccountId);
+      if (!a) return showError('account-error', 'La cuenta no existe.');
+      if (sb && currentUser && isUUID(a.id)) {
+        try {
+          const { error } = await sb.from('accounts').update(fields).eq('id', a.id).eq('user_id', currentUser.id);
+          if (error) return showError('account-error', safeDbError(error, 'No se pudo actualizar la cuenta en la nube.'));
+        } catch (err) {
+          return showError('account-error', safeDbError(err, 'No se pudo actualizar la cuenta en la nube.'));
+        }
+      }
+      a.name = name; a.kind = kind; a.bankId = bankId; a.initialBalance = Math.round(balance);
+    } else {
+      const acc = { id: uid('acc'), name, kind, bankId, initialBalance: Math.round(balance) };
+      if (sb && currentUser) {
+        try {
+          const { data, error } = await sb.from('accounts')
+            .insert({ ...fields, sort_order: state.accounts.length + 1 })
+            .select('id')
+            .single();
+          if (error || !data) return showError('account-error', safeDbError(error, 'No se pudo crear la cuenta en la nube.'));
+          acc.id = String(data.id);
+        } catch (err) {
+          return showError('account-error', safeDbError(err, 'No se pudo crear la cuenta en la nube.'));
+        }
+      }
+      state.accounts.push(acc);
+    }
+    saveState();
+    populateBankSelects();
+    renderAccountList();
+    closeModal();
+    openModal('modal-settings');
+    renderAll();
+    toast('Cuenta guardada.', { type: 'success' });
+  }
+
+  async function deleteAccountItem() {
+    const btn = $('btn-delete-account-item');
+    if (!editingAccountId) return;
+    if (!accountDeleteArmed) {
+      accountDeleteArmed = true;
+      if (btn) btn.textContent = 'Toca de nuevo: los movimientos conservarán su banco';
+      return;
+    }
+    const id = editingAccountId;
+    if (sb && currentUser && isUUID(id)) {
+      try {
+        const { error } = await sb.from('accounts').delete().eq('id', id).eq('user_id', currentUser.id);
+        if (error) {
+          accountDeleteArmed = false;
+          if (btn) btn.textContent = 'Eliminar cuenta';
+          return showError('account-error', safeDbError(error, 'No se pudo eliminar la cuenta en la nube.'));
+        }
+      } catch (err) {
+        accountDeleteArmed = false;
+        if (btn) btn.textContent = 'Eliminar cuenta';
+        return showError('account-error', safeDbError(err, 'No se pudo eliminar la cuenta en la nube.'));
+      }
+    }
+    state.accounts = state.accounts.filter((a) => a.id !== id);
+    state.expenses.forEach((e) => { if (e.accountId === id) e.accountId = ''; });
+    state.savings.deposits.forEach((d) => { if (d.accountId === id) d.accountId = ''; });
+    saveState();
+    populateBankSelects();
+    renderAccountList();
+    closeModal();
+    openModal('modal-settings');
+    renderAll();
+    toast('Cuenta eliminada.', { type: 'success' });
   }
 
   /* ----- Reinicio local con doble confirmación ----- */
@@ -1465,15 +2503,21 @@
     const theme = state.theme;
     state = defaultState();
     state.theme = theme;
-    try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* noop */ }
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(`${STORAGE_KEY}_corrupt`);
+      localStorage.removeItem(`${STORAGE_KEY}_before_import`);
+    } catch (e) { /* noop */ }
     saveState();
+    applyPrivacy();
+    populateBankSelects();
     closeModal();
     switchView('dashboard');
     toast('Datos locales reiniciados.', { type: 'success' });
   }
 
   /* ------------------------------------------------------------------------
-     Exportar / importar
+     Exportar / importar (#39 CSV seguro, #40 validar tipo/tamaño, #42 sanitizar)
      ------------------------------------------------------------------------ */
   function downloadFile(filename, mime, content) {
     try {
@@ -1482,6 +2526,7 @@
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
+      a.rel = 'noopener noreferrer';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1494,7 +2539,7 @@
   }
   const csvCell = (v) => {
     let s = String(v == null ? '' : v);
-    if (/^[=+\-@]/.test(s)) s = `'${s}`;
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return `"${s.replace(/"/g, '""')}"`;
   };
   function exportCSV() {
@@ -1504,11 +2549,11 @@
     sorted.forEach((e) => {
       const cat = state.categories.find((c) => c.id === e.categoryId);
       const bank = bankById(e.bankId);
-      rows.push(['Gasto', e.date, cat ? cat.name : 'Sin categoría', e.description, bank ? bank.name : '', e.currencyOriginal, e.amountOriginal, e.currencyOriginal === 'USD' ? e.exchangeRateUsed : '', e.amountCRC]);
+      rows.push(['Gasto', e.date, cat ? cat.name : 'Sin categoría', e.description, accountById(e.accountId) ? accountById(e.accountId).name : (bank ? bank.name : ''), e.currencyOriginal, e.amountOriginal, e.currencyOriginal === 'USD' ? e.exchangeRateUsed : '', e.amountCRC]);
     });
     [...state.savings.deposits].sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((d) => {
       const bank = bankById(d.bankId);
-      rows.push(['Ahorro', d.date, 'Ahorro', d.note, bank ? bank.name : '', 'CRC', d.amountCRC, '', d.amountCRC]);
+      rows.push(['Ahorro', d.date, 'Ahorro', d.note, accountById(d.accountId) ? accountById(d.accountId).name : (bank ? bank.name : ''), 'CRC', d.amountCRC, '', d.amountCRC]);
     });
     const csv = `\uFEFF${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}`;
     if (downloadFile(`colon-${todayStr()}.csv`, 'text/csv;charset=utf-8', csv)) toast('CSV exportado.', { type: 'success' });
@@ -1518,24 +2563,30 @@
   }
   function importJSON(file) {
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) return toast('El archivo es demasiado grande.', { type: 'danger' });
+    // #40 Validar extensión, tipo MIME y tamaño antes de leer
+    const extOk = /\.json$/i.test(file.name || '');
+    const mimeOk = !file.type || file.type === 'application/json' || file.type === 'text/plain';
+    if (!extOk || !mimeOk) return toast('Solo se permiten archivos .json válidos.', { type: 'danger' });
+    if (file.size === 0 || file.size > MAX_IMPORT_BYTES) return toast('El archivo está vacío o supera el tamaño permitido (5 MB).', { type: 'danger' });
+
     const reader = new FileReader();
     reader.onerror = () => toast('No se pudo leer el archivo.', { type: 'danger' });
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.expenses) || !Array.isArray(parsed.categories)) {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.expenses) || !Array.isArray(parsed.categories)) {
           throw new Error('formato');
         }
-        try { const prev = localStorage.getItem(STORAGE_KEY); if (prev) localStorage.setItem(`${STORAGE_KEY}_before_import`, prev); } catch (e) { /* noop */ }
         state = sanitizeState(parsed);
         applyTheme(state.theme);
+        applyPrivacy();
+        populateBankSelects();
         saveState();
         closeModal();
         switchView('dashboard');
         toast('Datos importados correctamente.', { type: 'success' });
       } catch (e) {
-        toast('Ese archivo no parece un respaldo de Colón.', { type: 'danger' });
+        toast('Ese archivo no parece un respaldo válido de Colón.', { type: 'danger' });
       }
     };
     reader.readAsText(file);
@@ -1550,18 +2601,50 @@
     const meta = $('meta-theme-color');
     if (meta) meta.setAttribute('content', t === 'light' ? '#F2F2F7' : '#050507');
   }
-  function toggleTheme() {
-    state.theme = state.theme === 'light' ? 'dark' : 'light';
-    applyTheme(state.theme);
+  async function toggleTheme() {
+    const next = state.theme === 'light' ? 'dark' : 'light';
+    state.theme = next;
+    applyTheme(next);
     saveState();
-    syncProfileToSupabase({ theme: state.theme });
+    const ok = await syncProfileToSupabase({ theme: next });
+    if (sb && currentUser && !ok) toast('Tema guardado solo en este dispositivo.', { type: 'warn' });
+  }
+
+  function accountById(id) { return state.accounts.find((a) => a.id === id) || null; }
+
+  function paymentLabel(item) {
+    const acc = item.accountId ? accountById(item.accountId) : null;
+    if (acc) return acc.name;
+    const bank = bankById(item.bankId);
+    return bank ? bank.short : '';
+  }
+
+  function readPayment(selectId) {
+    const v = $(selectId) ? $(selectId).value : '';
+    if (v.startsWith('acc:')) {
+      const acc = accountById(v.slice(4));
+      if (acc) return { accountId: acc.id, bankId: acc.bankId || state.profile.primaryBankId };
+    }
+    return { accountId: '', bankId: bankById(v) ? v : state.profile.primaryBankId };
   }
 
   function populateBankSelects() {
-    const html = CR_BANKS.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
-    ['expense-bank', 'deposit-bank', 'set-bank', 'sub-bank'].forEach((id) => {
+    const bankHtml = CR_BANKS.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+    const accHtml = state.accounts.length
+      ? `<optgroup label="Mis cuentas">${state.accounts.map((a) => `<option value="acc:${esc(a.id)}">${esc(a.name)}</option>`).join('')}</optgroup><optgroup label="Bancos">${bankHtml}</optgroup>`
+      : bankHtml;
+    const accBank = $('acc-bank');
+    if (accBank) accBank.innerHTML = `<option value="">Ninguno</option>${bankHtml}`;
+    ['set-bank', 'sub-bank'].forEach((id) => {
       const el = $(id);
-      if (el) { el.innerHTML = html; el.value = state.profile.primaryBankId; }
+      if (el) { el.innerHTML = bankHtml; el.value = state.profile.primaryBankId; }
+    });
+    ['expense-bank', 'deposit-bank'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      const prev = el.value;
+      el.innerHTML = accHtml;
+      el.value = Array.from(el.options).some((o) => o.value === prev) ? prev : state.profile.primaryBankId;
     });
   }
 
@@ -1592,6 +2675,9 @@
       case 'delete-expense': deleteExpense(el.dataset.id); break;
       case 'delete-deposit': deleteDeposit(el.dataset.id); break;
       case 'delete-category': deleteCategory(); break;
+      case 'open-account': openAccountModal(null); break;
+      case 'edit-account': openAccountModal(el.dataset.id); break;
+      case 'delete-account-item': deleteAccountItem(); break;
       case 'refresh-rate': fetchDailyExchangeRate(true); break;
       case 'clear-manual-rate': clearManualRate(); break;
       case 'quick-convert': {
@@ -1639,6 +2725,7 @@
     const on = (id, evt, fn) => { const el = $(id); if (el) el.addEventListener(evt, fn); };
     on('form-expense', 'submit', saveExpense);
     on('form-category', 'submit', saveCategory);
+    on('form-account', 'submit', saveAccount);
     on('form-settings', 'submit', saveSettings);
     on('form-goal', 'submit', saveGoal);
     on('form-deposit', 'submit', saveDeposit);
@@ -1646,21 +2733,36 @@
     on('form-sub', 'submit', saveSub);
     on('form-auth', 'submit', handleAuthSubmit);
 
-    on('toggle-notify-subs', 'change', (ev) => {
-      state.profile.notifySubscriptions = !!ev.target.checked;
+    // #61 Pedir permiso de notificaciones solo tras acción explícita del usuario
+    on('toggle-notify-subs', 'change', async (ev) => {
+      const enabled = !!ev.target.checked;
+      if (enabled) await requestNotificationPermissionFromUser();
+      const ok = await syncProfileToSupabase({ notify_subscriptions: enabled });
+      if (sb && currentUser && !ok) {
+        ev.target.checked = !enabled;
+        toast('No se pudo guardar la preferencia en la nube.', { type: 'danger' });
+        return;
+      }
+      state.profile.notifySubscriptions = enabled;
       saveState();
-      syncProfileToSupabase({ notify_subscriptions: state.profile.notifySubscriptions });
       toast('Preferencia de suscripciones guardada.', { type: 'success' });
     });
-    on('toggle-notify-budget', 'change', (ev) => {
-      state.profile.notifyBudget = !!ev.target.checked;
+    on('toggle-notify-budget', 'change', async (ev) => {
+      const enabled = !!ev.target.checked;
+      if (enabled) await requestNotificationPermissionFromUser();
+      const ok = await syncProfileToSupabase({ notify_budget: enabled });
+      if (sb && currentUser && !ok) {
+        ev.target.checked = !enabled;
+        toast('No se pudo guardar la preferencia en la nube.', { type: 'danger' });
+        return;
+      }
+      state.profile.notifyBudget = enabled;
       saveState();
-      syncProfileToSupabase({ notify_budget: state.profile.notifyBudget });
       toast('Preferencia de presupuesto guardada.', { type: 'success' });
     });
 
     on('auth-guest-btn', 'click', () => {
-      try { localStorage.setItem('colon_guest_mode', '1'); } catch (e) { /* noop */ }
+      try { localStorage.setItem(GUEST_MODE_KEY, '1'); } catch (e) { /* noop */ }
       showAuthScreen(false);
     });
     document.querySelectorAll('#auth-tabs .seg-btn').forEach((b) => {
@@ -1672,6 +2774,9 @@
     on('goal-type', 'change', updateGoalLabel);
     on('conv-usd', 'input', updateConverterFromUsd);
     on('conv-crc', 'input', updateConverterFromCrc);
+    on('sub-name', 'input', syncSubIconPreview);
+    on('sub-icon', 'focus', syncSubIconPreview);
+    on('sub-icon', 'blur', syncSubIconPreview);
     on('reset-input', 'input', () => {
       const c = $('btn-reset-confirm');
       if (c) c.disabled = $('reset-input').value.trim().toUpperCase() !== 'BORRAR';
@@ -1679,32 +2784,53 @@
     on('import-file', 'change', (ev) => importJSON(ev.target.files && ev.target.files[0]));
 
     window.addEventListener('online', () => { lastFetchFailed = false; renderCurrency(); fetchDailyExchangeRate(false); });
+    // Fallback CSP-safe (sin inline onerror) si un logo de Simple Icons no carga
+    document.addEventListener('error', (ev) => {
+      const target = ev.target;
+      if (target && target.tagName === 'IMG' && target.classList && target.classList.contains('sub-logo') && target.id !== 'sub-icon-preview') {
+        const fbUrl = target.getAttribute('data-fallback-url');
+        if (fbUrl) {
+          target.removeAttribute('data-fallback-url');
+          target.setAttribute('src', fbUrl);
+          return;
+        }
+        const fb = target.getAttribute('data-fallback') || '📦';
+        const span = document.createElement('span');
+        span.textContent = fb;
+        span.setAttribute('aria-hidden', 'true');
+        if (target.parentNode) target.parentNode.replaceChild(span, target);
+      }
+    }, true);
     window.addEventListener('offline', () => renderCurrency());
     document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchDailyExchangeRate(false); });
   }
 
+  // #58, #60 Registrar SW solo en HTTPS (o localhost), alcance controlado y sin caché HTTP para sw.js
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => { /* sin SW funciona igual */ });
+      navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => { /* sin SW funciona igual */ });
     });
   }
 
   async function init() {
     applyTheme(state.theme);
+    applyPrivacy();
     populateBankSelects();
-    $('deposit-date').value = todayStr();
-    $('conv-usd').value = '100';
+    if ($('deposit-date')) $('deposit-date').value = todayStr();
+    if ($('conv-usd')) $('conv-usd').value = '100';
     bindEvents();
     switchView('dashboard');
     registerServiceWorker();
-    if (corruptNotice) toast('Los datos guardados estaban dañados. Empezamos de cero (se conservó una copia).', { type: 'warn', duration: 6000 });
+    if (corruptNotice) toast('Los datos guardados estaban dañados. Empezamos de cero.', { type: 'warn', duration: 6000 });
     fetchDailyExchangeRate(false);
 
     if (sb) {
       try {
         const { data } = await sb.auth.getSession();
+        // #20 Limpiar cualquier token residual en la URL tras leer la sesión
+        sanitizeUrlTokens();
         if (data && data.session && data.session.user) {
           currentUser = data.session.user;
           updateAccountUI();
@@ -1712,14 +2838,24 @@
           await syncFromSupabase();
         } else {
           updateAccountUI();
-          const isGuest = localStorage.getItem('colon_guest_mode') === '1';
+          const isGuest = localStorage.getItem(GUEST_MODE_KEY) === '1';
           showAuthScreen(!isGuest);
         }
+        sb.auth.onAuthStateChange((event) => {
+          if (event === 'SIGNED_OUT' && currentUser) {
+            currentUser = null;
+            clearLocalUserData();
+            updateAccountUI();
+            showAuthScreen(true);
+          }
+        });
       } catch (e) {
+        sanitizeUrlTokens();
         updateAccountUI();
         showAuthScreen(false);
       }
     } else {
+      sanitizeUrlTokens();
       updateAccountUI();
       showAuthScreen(false);
     }
